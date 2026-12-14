@@ -37,7 +37,7 @@ class World:
             try: q.put_nowait(payload)
             except asyncio.QueueFull: pass
     def snapshot(self):
-        return {"day":self.world_day,"hour":self.hour,"weather":self.weather,"agents":{k:asdict(v) for k,v in self.agents.items()},"landmarks":self.landmarks,"proposals":self.proposals[-20:],"pitches":self.pitches[-20:],"billboard":self.billboard[-30:],"blogs":self.blogs[-20:],"events":self.events[-40:],"reasoning":self.reasoning[-30:],"running":self.running}
+        return {"day":self.world_day,"hour":self.hour,"weather":self.weather,"model_mode":"local-llm" if self.use_model else "baseline","agents":{k:asdict(v) for k,v in self.agents.items()},"landmarks":self.landmarks,"proposals":self.proposals[-20:],"pitches":self.pitches[-20:],"billboard":self.billboard[-30:],"blogs":self.blogs[-20:],"events":self.events[-40:],"reasoning":self.reasoning[-30:],"running":self.running}
     def visible_tools(self,agent):
         tools=["go_to_place","go_home","list_agents","list_landmarks","get_nearby","say_to_agent","send_message","read_messages","add_to_longterm_memory","retrieve_specific_memories","add_to_soul","write_diary","add_todo","complete_todo","list_todo","add_to_calendar","check_calendar","show_emoticon","assign_relationship","idle","recharge_energy","read_constitution","list_proposals","list_credit_pitches","read_billboard","list_blogs"]
         lm=agent.location

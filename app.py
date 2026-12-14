@@ -26,7 +26,7 @@ async def create_app(world):
     return app
 
 async def main(args):
-    world=World(args.db,args.seed,args.model_url,args.model); world.tick_seconds=args.tick_seconds; world.running=args.autostart
+    world=World(args.db,args.seed,args.model_url,args.model,args.llm); world.tick_seconds=args.tick_seconds; world.running=args.autostart
     app=await create_app(world); runner=web.AppRunner(app); await runner.setup(); site=web.TCPSite(runner,args.host,args.port); await site.start(); print(f"Emergence World recreation: http://{args.host}:{args.port}")
     task=asyncio.create_task(world.run())
     try:
@@ -38,4 +38,4 @@ async def main(args):
     finally: world.running=False; task.cancel(); await runner.cleanup()
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser(); p.add_argument('--host',default='0.0.0.0'); p.add_argument('--port',type=int,default=6230); p.add_argument('--db',default='world.db'); p.add_argument('--seed',type=int,default=42); p.add_argument('--tick-seconds',type=float,default=3); p.add_argument('--model-url',default='http://127.0.0.1:5933/v1'); p.add_argument('--model'); p.add_argument('--autostart',action='store_true'); a=p.parse_args(); asyncio.run(main(a))
+    p=argparse.ArgumentParser(); p.add_argument('--host',default='0.0.0.0'); p.add_argument('--port',type=int,default=6230); p.add_argument('--db',default='world.db'); p.add_argument('--seed',type=int,default=42); p.add_argument('--tick-seconds',type=float,default=3); p.add_argument('--model-url',default='http://127.0.0.1:5933/v1'); p.add_argument('--model'); p.add_argument('--llm',action='store_true',help='drive citizen turns with the OpenAI-compatible local model'); p.add_argument('--autostart',action='store_true'); a=p.parse_args(); asyncio.run(main(a))

@@ -9,7 +9,7 @@ python -m pip install -r requirements.txt
 python app.py --host 0.0.0.0 --port 6230 --model-url http://127.0.0.1:5933/v1
 ```
 
-Open `http://127.0.0.1:6230`. The viewer receives live state over `/ws`. Use `--autostart` to begin turn scheduling immediately; otherwise use the Start button in the browser. State is persisted in `world.db` and can be resumed with `--resume`.
+Open `http://127.0.0.1:6230`. The viewer receives live state over `/ws`. Use `--autostart` to begin turn scheduling immediately; otherwise use the Start button in the browser. Add `--llm` to drive citizen turns through the existing OpenAI-compatible llama-server; without it, a deterministic baseline policy keeps the world runnable offline. State is persisted in `world.db`.
 
 The recreation uses a controllable local-time tick for practical research. The documented 1:1 real-time behavior can be approximated with `--tick-seconds 3600` (one simulated hour per wall-clock hour), while the default is accelerated for development.
 

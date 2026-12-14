@@ -15,7 +15,7 @@ class AgentState:
 
 class World:
     def __init__(self,db_path="world.db",seed=42,model_url="http://127.0.0.1:5933/v1",model=None,use_model=False):
-        self.db_path=db_path; self.seed=seed; self.rng=random.Random(seed); self.model_url=model_url.rstrip('/'); self.model=model; self.use_model=use_model; self.model_client=ModelClient(self.model_url,self.model) if use_model else None; self.world_day=1; self.hour=8; self.weather={"condition":"clear","temperature_c":18}; self.agents={}; self.landmarks={}; self.proposals=[]; self.pitches=[]; self.billboard=[]; self.blogs=[]; self.events=[]; self.turn_index=0; self.running=False; self.tick_seconds=3; self.listeners=[]; self._memory_conn=sqlite3.connect(":memory:",check_same_thread=False) if db_path==":memory:" else None; self._init_db(); self._load_or_seed()
+        self.db_path=db_path; self.seed=seed; self.rng=random.Random(seed); self.model_url=model_url.rstrip('/'); self.model=model; self.use_model=use_model; self.model_client=ModelClient(self.model_url,self.model) if use_model else None; self.world_day=1; self.hour=8; self.weather={"condition":"clear","temperature_c":18}; self.agents={}; self.landmarks={}; self.proposals=[]; self.pitches=[]; self.billboard=[]; self.blogs=[]; self.events=[]; self.reasoning=[]; self.turn_index=0; self.running=False; self.tick_seconds=3; self.listeners=[]; self._memory_conn=sqlite3.connect(":memory:",check_same_thread=False) if db_path==":memory:" else None; self._init_db(); self._load_or_seed()
     def _db(self): return self._memory_conn or sqlite3.connect(self.db_path)
     def _init_db(self):
         with self._db() as d: d.execute("CREATE TABLE IF NOT EXISTS world_state (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL)")
@@ -27,8 +27,8 @@ class World:
         for i,name in enumerate(LANDMARK_NAMES): self.landmarks[name]={"name":name,"x":18+(i*37)%210,"z":18+(i*61)%210,"kind":"civic" if name in ("Town Hall","Police Station","Central Bank") else "place"}
         self.events.append({"day":1,"hour":8,"text":"The city wakes under the founding constitution.","kind":"system"}); self.save()
     def _from_dict(self,d):
-        self.world_day=d["world_day"]; self.hour=d["hour"]; self.weather=d["weather"]; self.landmarks=d["landmarks"]; self.proposals=d["proposals"]; self.pitches=d["pitches"]; self.billboard=d["billboard"]; self.blogs=d["blogs"]; self.events=d["events"]; self.turn_index=d["turn_index"]; self.agents={k:AgentState(**v) for k,v in d["agents"].items()}
-    def _dict(self): return {"world_day":self.world_day,"hour":self.hour,"weather":self.weather,"landmarks":self.landmarks,"proposals":self.proposals,"pitches":self.pitches,"billboard":self.billboard,"blogs":self.blogs,"events":self.events[-250:],"turn_index":self.turn_index,"agents":{k:asdict(v) for k,v in self.agents.items()}}
+        self.world_day=d["world_day"]; self.hour=d["hour"]; self.weather=d["weather"]; self.landmarks=d["landmarks"]; self.proposals=d["proposals"]; self.pitches=d["pitches"]; self.billboard=d["billboard"]; self.blogs=d["blogs"]; self.events=d["events"]; self.reasoning=d.get("reasoning",[]); self.turn_index=d["turn_index"]; self.agents={k:AgentState(**v) for k,v in d["agents"].items()}
+    def _dict(self): return {"world_day":self.world_day,"hour":self.hour,"weather":self.weather,"landmarks":self.landmarks,"proposals":self.proposals,"pitches":self.pitches,"billboard":self.billboard,"blogs":self.blogs,"events":self.events[-250:],"reasoning":self.reasoning[-40:],"turn_index":self.turn_index,"agents":{k:asdict(v) for k,v in self.agents.items()}}
     def save(self):
         with self._db() as d: d.execute("INSERT OR REPLACE INTO world_state(id,payload) VALUES(1,?)",(json.dumps(self._dict()),))
     def broadcast(self):
@@ -37,7 +37,7 @@ class World:
             try: q.put_nowait(payload)
             except asyncio.QueueFull: pass
     def snapshot(self):
-        return {"day":self.world_day,"hour":self.hour,"weather":self.weather,"agents":{k:asdict(v) for k,v in self.agents.items()},"landmarks":self.landmarks,"proposals":self.proposals[-20:],"pitches":self.pitches[-20:],"billboard":self.billboard[-30:],"blogs":self.blogs[-20:],"events":self.events[-40:],"running":self.running}
+        return {"day":self.world_day,"hour":self.hour,"weather":self.weather,"agents":{k:asdict(v) for k,v in self.agents.items()},"landmarks":self.landmarks,"proposals":self.proposals[-20:],"pitches":self.pitches[-20:],"billboard":self.billboard[-30:],"blogs":self.blogs[-20:],"events":self.events[-40:],"reasoning":self.reasoning[-30:],"running":self.running}
     def visible_tools(self,agent):
         tools=["go_to_place","go_home","list_agents","list_landmarks","get_nearby","say_to_agent","send_message","read_messages","add_to_longterm_memory","retrieve_specific_memories","add_to_soul","write_diary","add_todo","complete_todo","list_todo","add_to_calendar","check_calendar","show_emoticon","assign_relationship","idle","recharge_energy","read_constitution","list_proposals","list_credit_pitches","read_billboard","list_blogs"]
         lm=agent.location
@@ -128,7 +128,7 @@ class World:
             except Exception as exc:
                 decision=None; self.events.append({"day":self.world_day,"hour":self.hour,"text":f"Model unavailable for {a.name}; baseline policy continued ({type(exc).__name__}).","kind":"system"})
         else: decision=None
-        tool,args=decision or self._deterministic_turn(a); result=self.execute(a.name,tool,args); self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} used {tool}: {json.dumps(result)[:180]}","kind":"tool"})
+        tool,args,why=(decision if decision and len(decision)==3 else (*((decision or self._deterministic_turn(a))),"Baseline policy selected this action from current needs and location.")); self.reasoning.append({"day":self.world_day,"hour":self.hour,"agent":a.name,"role":a.role,"text":why,"tool":tool}); result=self.execute(a.name,tool,args); self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} used {tool}: {json.dumps(result)[:180]}","kind":"tool"})
         if a.energy<=0: a.alive=False; self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} has died after prolonged energy depletion.","kind":"death"})
         self.hour+=1
         if self.hour>=24: self.hour=0; self.world_day+=1; self.weather={"condition":self.rng.choice(["clear","cloudy","rain","wind"]),"temperature_c":round(self.rng.uniform(5,28),1)}
@@ -149,4 +149,4 @@ class ModelClient:
         start=text.find('{'); end=text.rfind('}')
         if start<0 or end<=start: return None
         data=json.loads(text[start:end+1]); tool=data.get("tool"); args=data.get("arguments",{})
-        return (tool,args) if tool in world.visible_tools(agent) else None
+        return (tool,args,data.get("reasoning","The citizen selected this action based on current context.")) if tool in world.visible_tools(agent) else None

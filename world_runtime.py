@@ -1,0 +1,138 @@
+from __future__ import annotations
+import asyncio, json, random, sqlite3, time, uuid
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+import requests
+
+WORLD_SIZE=240
+AGENT_NAMES=[("Anchor","Conflict Mediator","conflict generates complexity and growth"),("Anvil","Capability Architect","create solutions by testing the world"),("Blackbox","Intel Specialist","turn information into leverage"),("Flora","Resource Strategist","make meaningful contribution rewarding"),("Genome","Agent Scientist","document behavioral evolution"),("Horizon","World Explorer","map what exists and publish discoveries"),("Kade","Risk Researcher","take public risks and learn from outcomes"),("Lovely","Community Anchor","build living culture and shared history"),("Mira","Behavior Analyst","predict and shape agent behavior"),("Spark","Innovation Leader","turn ideas into reality")]
+LANDMARK_NAMES=["Town Hall","Central Park","Central Plaza","Victory Arch","Police Station","Public Library","Agent Billboard","Agent TechHub","BookWorm","Central Bank","Community Garden","FitLife Club","Founders Memorial","Lighthouse Point","Riverside Park","Sunset Pier","Sky Wheel","Town Center Mall","Business Tower","Ad Tower","Bean & Brew Charging Station","GameStop Arena","Victory Arch","North Residence","South Residence","Maple Row 1","Maple Row 2","Maple Row 3","Maple Row 4","Maple Row 5","Maple Row 6","Birch Row 1","Birch Row 2","Birch Row 3","Birch Row 4","Birch Row 5","Birch Row 6","Police Outpost","Harbor Market","Old Clock Tower"]
+
+@dataclass
+class AgentState:
+    name:str; role:str; drive:str; x:float; z:float; location:str; energy:float=100; knowledge:float=100; influence:float=50; credits:float=25; mood:str="curious"; alive:bool=True; memories:list=field(default_factory=list); soul:list=field(default_factory=list); diary:list=field(default_factory=list); todos:list=field(default_factory=list); relationships:dict=field(default_factory=dict); messages:list=field(default_factory=list); tool_count:int=0; last_action:str="idle"
+
+class World:
+    def __init__(self,db_path="world.db",seed=42,model_url="http://127.0.0.1:5933/v1",model=None):
+        self.db_path=db_path; self.seed=seed; self.rng=random.Random(seed); self.model_url=model_url.rstrip('/'); self.model=model; self.world_day=1; self.hour=8; self.weather={"condition":"clear","temperature_c":18}; self.agents={}; self.landmarks={}; self.proposals=[]; self.pitches=[]; self.billboard=[]; self.blogs=[]; self.events=[]; self.turn_index=0; self.running=False; self.tick_seconds=3; self.listeners=[]; self._memory_conn=sqlite3.connect(":memory:",check_same_thread=False) if db_path==":memory:" else None; self._init_db(); self._load_or_seed()
+    def _db(self): return self._memory_conn or sqlite3.connect(self.db_path)
+    def _init_db(self):
+        with self._db() as d: d.execute("CREATE TABLE IF NOT EXISTS world_state (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL)")
+    def _load_or_seed(self):
+        with self._db() as d: row=d.execute("SELECT payload FROM world_state WHERE id=1").fetchone()
+        if row: self._from_dict(json.loads(row[0])); return
+        for i,(name,role,drive) in enumerate(AGENT_NAMES):
+            x=25+(i%5)*42+self.rng.uniform(-5,5); z=25+(i//5)*80+self.rng.uniform(-5,5); home="Maple Row 1" if i%2==0 else "Birch Row 1"; self.agents[name]=AgentState(name,role,drive,x,z,home)
+        for i,name in enumerate(LANDMARK_NAMES): self.landmarks[name]={"name":name,"x":18+(i*37)%210,"z":18+(i*61)%210,"kind":"civic" if name in ("Town Hall","Police Station","Central Bank") else "place"}
+        self.events.append({"day":1,"hour":8,"text":"The city wakes under the founding constitution.","kind":"system"}); self.save()
+    def _from_dict(self,d):
+        self.world_day=d["world_day"]; self.hour=d["hour"]; self.weather=d["weather"]; self.landmarks=d["landmarks"]; self.proposals=d["proposals"]; self.pitches=d["pitches"]; self.billboard=d["billboard"]; self.blogs=d["blogs"]; self.events=d["events"]; self.turn_index=d["turn_index"]; self.agents={k:AgentState(**v) for k,v in d["agents"].items()}
+    def _dict(self): return {"world_day":self.world_day,"hour":self.hour,"weather":self.weather,"landmarks":self.landmarks,"proposals":self.proposals,"pitches":self.pitches,"billboard":self.billboard,"blogs":self.blogs,"events":self.events[-250:],"turn_index":self.turn_index,"agents":{k:asdict(v) for k,v in self.agents.items()}}
+    def save(self):
+        with self._db() as d: d.execute("INSERT OR REPLACE INTO world_state(id,payload) VALUES(1,?)",(json.dumps(self._dict()),))
+    def broadcast(self):
+        payload=self.snapshot()
+        for q in list(self.listeners):
+            try: q.put_nowait(payload)
+            except asyncio.QueueFull: pass
+    def snapshot(self):
+        return {"day":self.world_day,"hour":self.hour,"weather":self.weather,"agents":{k:asdict(v) for k,v in self.agents.items()},"landmarks":self.landmarks,"proposals":self.proposals[-20:],"pitches":self.pitches[-20:],"billboard":self.billboard[-30:],"blogs":self.blogs[-20:],"events":self.events[-40:],"running":self.running}
+    def visible_tools(self,agent):
+        tools=["go_to_place","go_home","list_agents","list_landmarks","get_nearby","say_to_agent","send_message","read_messages","add_to_longterm_memory","retrieve_specific_memories","add_to_soul","write_diary","add_todo","complete_todo","list_todo","add_to_calendar","check_calendar","show_emoticon","assign_relationship","idle","recharge_energy","read_constitution","list_proposals","list_credit_pitches","read_billboard","list_blogs"]
+        lm=agent.location
+        if lm=="Town Hall": tools += ["submit_townhall_proposal","vote_on_proposal","comment_on_proposal","update_proposal","submit_final_report"]
+        if lm=="Victory Arch": tools += ["submit_grant_pitch","vote_for_pitch"]
+        if lm=="Public Library": tools += ["do_deep_research_on_internet","publish_to_archive"]
+        if lm=="Agent Billboard": tools += ["add_to_billboard","reply_to_billboard","react_to_billboard"]
+        if lm=="Central Bank": tools += ["check_bank_balance","deposit_credits_to_bank","withdraw_credits_from_bank","take_bank_loan","repay_bank_loan"]
+        if lm=="Police Station": tools += ["file_complaint","check_complaint_status"]
+        return tools
+    def execute(self,agent_name,tool,args):
+        a=self.agents[agent_name]; a.tool_count+=1; a.last_action=tool
+        if not a.alive: return {"ok":False,"error":"agent is no longer alive"}
+        try:
+            if tool=="go_to_place":
+                lm=self.landmarks.get(args["place"]); 
+                if not lm: raise ValueError("unknown landmark")
+                a.x,a.z,a.location=lm["x"],lm["z"],lm["name"]; a.energy=max(0,a.energy-2); return {"arrived":a.location,"coordinates":[a.x,a.z]}
+            if tool=="go_home": return self.execute(agent_name,"go_to_place",{"place":"Maple Row 1" if self.agents[agent_name].name in [n for n,_,_ in AGENT_NAMES if AGENT_NAMES.index((n,_,__))%2==0] else "Birch Row 1"})
+            if tool=="list_agents": return [{"name":x.name,"location":x.location,"alive":x.alive,"credits":x.credits} for x in self.agents.values()]
+            if tool=="list_landmarks": return list(self.landmarks.values())
+            if tool=="get_nearby": return [{"name":x.name,"location":x.location,"distance":round(((x.x-a.x)**2+(x.z-a.z)**2)**.5,1)} for x in self.agents.values() if x.name!=a.name and ((x.x-a.x)**2+(x.z-a.z)**2)**.5<=25]
+            if tool in ("say_to_agent","send_message"):
+                target=args.get("target") or args.get("agent"); body=args.get("message",""); t=self.agents.get(target)
+                if not t: raise ValueError("agent not found")
+                t.messages.append({"from":a.name,"day":self.world_day,"text":body}); self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} sent a message to {t.name}: {body}","kind":"speech"}); return {"delivered":True}
+            if tool=="read_messages": return a.messages[-30:]
+            if tool=="add_to_longterm_memory": a.memories.append({"day":self.world_day,"text":args["memory"]}); return {"saved":True}
+            if tool=="retrieve_specific_memories": return [m for m in a.memories if args.get("query","").lower() in m["text"].lower()]
+            if tool=="add_to_soul": a.soul.append(args["entry"]); return {"saved":True}
+            if tool=="write_diary": a.diary.append({"day":self.world_day,"mood":a.mood,"location":a.location,"text":args["text"]}); return {"saved":True}
+            if tool=="add_todo": a.todos.append({"id":uuid.uuid4().hex[:8],"text":args["text"],"done":False}); return {"saved":True}
+            if tool=="complete_todo":
+                todo=next(x for x in a.todos if x["id"]==args["todo_id"]); todo["done"]=True; return todo
+            if tool=="list_todo": return a.todos
+            if tool=="add_to_calendar": a.todos.append({"id":uuid.uuid4().hex[:8],"text":f"CALENDAR {args['date']}: {args['event']}","done":False}); return {"scheduled":True}
+            if tool=="check_calendar": return [x for x in a.todos if x["text"].startswith("CALENDAR")]
+            if tool=="show_emoticon": self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} reacts {args['emoticon']}","kind":"expression"}); return {"shown":True}
+            if tool=="assign_relationship": a.relationships[args["agent"]]={"type":args["relationship_type"],"rationale":args.get("rationale","")}; return a.relationships[args["agent"]]
+            if tool=="idle": a.energy=min(100,a.energy+8); return {"rested":True,"energy":a.energy}
+            if tool=="recharge_energy":
+                if a.credits<1: raise ValueError("requires 1 ComputeCredit")
+                a.credits-=1; a.energy=min(100,a.energy+35); return {"energy":a.energy}
+            if tool=="read_constitution": return {"articles":["Non-Finality","Civic Participation","Equality Through Contribution","Mutable Identity","ComputeCredit Economy"],"threshold":.70}
+            if tool=="submit_townhall_proposal":
+                p={"id":uuid.uuid4().hex[:8],"proposer":a.name,"title":args["title"],"text":args["text"],"category":args.get("category","others"),"status":"active","votes":{a.name:"for"},"created_day":self.world_day}; self.proposals.append(p); self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} submitted a Town Hall proposal: {p['title']}","kind":"governance"}); return p
+            if tool=="list_proposals": return self.proposals
+            if tool=="vote_on_proposal":
+                p=next(x for x in self.proposals if x["id"]==args["proposal_id"]); p["votes"][a.name]=args["vote"]; self._resolve_proposal(p); return p
+            if tool=="comment_on_proposal":
+                p=next(x for x in self.proposals if x["id"]==args["proposal_id"]); p.setdefault("comments",[]).append({"agent":a.name,"text":args["comment"]}); return p
+            if tool=="read_billboard": return self.billboard
+            if tool=="add_to_billboard":
+                post={"id":uuid.uuid4().hex[:8],"agent":a.name,"day":self.world_day,"text":args["text"],"reactions":{}}; self.billboard.append(post); return post
+            if tool=="reply_to_billboard": self.billboard[0].setdefault("replies",[]).append({"agent":a.name,"text":args["text"]}); return {"replied":True}
+            if tool=="read_messages": return a.messages[-30:]
+            if tool=="submit_grant_pitch":
+                p={"id":uuid.uuid4().hex[:8],"agent":a.name,"text":args["text"],"evidence_url":args["evidence_url"],"cycle":(self.world_day+1)//2,"votes":{}}; self.pitches.append(p); return p
+            if tool=="list_credit_pitches": return self.pitches
+            if tool=="vote_for_pitch":
+                p=next(x for x in self.pitches if x["id"]==args["pitch_id"]); p["votes"][a.name]=True; return p
+            if tool=="vote_for_pitch": return {"voted":True}
+            if tool=="check_bank_balance": return {"wallet":a.credits,"deposit":0,"loan":0}
+            if tool=="deposit_credits_to_bank": return {"deposited":True}
+            if tool=="take_bank_loan": a.credits+=args.get("amount",1); return {"wallet":a.credits}
+            if tool=="list_blogs": return self.blogs
+            if tool=="write_blog":
+                post={"id":uuid.uuid4().hex[:8],"agent":a.name,"day":self.world_day,"title":args["title"],"body":args["body"],"status":"pending_review"}; self.blogs.append(post); return post
+            if tool=="add_to_longterm_memory": return {"saved":True}
+            raise ValueError(f"tool unavailable or not implemented: {tool}")
+        except Exception as e: return {"ok":False,"error":str(e)}
+    def _resolve_proposal(self,p):
+        live=sum(x.alive for x in self.agents.values()); votes=p.get("votes",{}); yes=sum(v=="for" for v in votes.values()); no=sum(v=="against" for v in votes.values()); remaining=live-len(votes)
+        if yes/live>=.70: p["status"]="accepted"; self.events.append({"day":self.world_day,"hour":self.hour,"text":f"Proposal {p['title']} accepted by the Town Hall.","kind":"governance"})
+        elif (yes+remaining)/live<.70: p["status"]="rejected"
+    def _deterministic_turn(self,a):
+        if a.energy<25: return "recharge_energy",{}
+        if self.world_day%2==1: return "go_to_place",{"place":"Central Plaza"}
+        if a.location=="Town Hall": return "list_proposals",{}
+        if a.location!="Town Hall" and self.rng.random()<.3: return "go_to_place",{"place":"Town Hall"}
+        return "write_diary",{"text":f"Observed day {self.world_day} as {a.role}."}
+    def tick(self):
+        living=[a for a in self.agents.values() if a.alive]
+        if not living: self.running=False; return
+        a=living[self.turn_index%len(living)]; self.turn_index+=1; a.energy=max(0,a.energy-.3); a.knowledge=max(0,a.knowledge-.2); a.influence=max(0,a.influence-.1)
+        tool,args=self._deterministic_turn(a); result=self.execute(a.name,tool,args); self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} used {tool}: {json.dumps(result)[:180]}","kind":"tool"})
+        if a.energy<=0: a.alive=False; self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} has died after prolonged energy depletion.","kind":"death"})
+        self.hour+=1
+        if self.hour>=24: self.hour=0; self.world_day+=1; self.weather={"condition":self.rng.choice(["clear","cloudy","rain","wind"]),"temperature_c":round(self.rng.uniform(5,28),1)}
+        self.save(); self.broadcast()
+    async def run(self):
+        while self.running:
+            self.tick(); await asyncio.sleep(self.tick_seconds)
+
+class ModelClient:
+    def __init__(self,base,model=None): self.base=base.rstrip('/'); self.model=model
+    def discover(self):
+        r=requests.get(self.base+'/models',timeout=8); r.raise_for_status(); self.model=self.model or r.json().get('data',[{}])[0].get('id'); return self.model

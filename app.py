@@ -5,6 +5,9 @@ from world_runtime import World
 
 ROOT=Path(__file__).parent
 INDEX=(ROOT/"web"/"index.html").read_text()
+INDEX=INDEX.replace(".reasoning{height:245px", ".reasoning-all{height:360px}.reasoning{height:245px")
+INDEX=INDEX.replace('<section class="panel"><h2>TOWN HALL GOVERNANCE</h2>', '<section class="panel wide"><h2>ALL MODEL REASONING</h2><div class="content reasoning reasoning-all" id="reasoningAll">No model reasoning received yet.</div></section><section class="panel"><h2>TOWN HALL GOVERNANCE</h2>')
+INDEX=INDEX.replace(";$('proposals').innerHTML=", ";$('reasoningAll').innerHTML=(s.reasoning_all||[]).slice().reverse().map(r=>`<div class=\"event\"><span class=\"tag\">D${r.day} ${String(r.hour).padStart(2,'0')}:00 • ${esc(r.agent)}</span><br>${esc(r.text)}<br><span class=\"muted\">selected tool: ${esc(r.tool)}</span></div>`).join('')||'No model reasoning received yet.';$('proposals').innerHTML=")
 
 async def create_app(world):
     app=web.Application()

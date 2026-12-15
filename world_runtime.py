@@ -1,5 +1,5 @@
 from __future__ import annotations
-import asyncio, json, random, sqlite3, time, uuid
+import asyncio, json, random, re, sqlite3, time, uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -168,7 +168,12 @@ class ModelClient:
         if not text and reasoning: text="".join(reasoning)
         print(f"[LLM] END agent={agent.name} response={text[:500]!r}",flush=True)
         start=text.find('{'); end=text.rfind('}')
-        if start<0 or end<=start: raise ValueError("model did not return the required JSON decision")
+        if start<0 or end<=start:
+            available=world.visible_tools(agent); tool=next((name for name in re.findall(r"[A-Za-z_][A-Za-z0-9_]*",text) if name in available),None)
+            if tool:
+                print(f"[LLM] PARSED_NATURAL_DECISION agent={agent.name} tool={tool}",flush=True)
+                return (tool,{},text[-1000:])
+            raise ValueError("model did not return JSON or name an available tool")
         data=json.loads(text[start:end+1]); tool=data.get("tool"); args=data.get("arguments",{})
         if tool not in world.visible_tools(agent): raise ValueError(f"model selected unavailable tool: {tool}")
         return (tool,args,data.get("reasoning","The citizen selected this action based on current context."))

@@ -32,7 +32,7 @@ async def main(args):
     if args.reset:
         with sqlite3.connect(args.db) as db: db.execute("DELETE FROM world_state")
         print(f"[WORLD] reset checkpoint: {args.db}",flush=True)
-    world=World(args.db,args.seed,args.model_url,args.model); world.tick_seconds=args.tick_seconds; world.running=args.autostart
+    world=World(args.db,args.seed,args.model_url,args.model); world.loop=asyncio.get_running_loop(); world.tick_seconds=args.tick_seconds; world.running=args.autostart
     app=await create_app(world); runner=web.AppRunner(app); await runner.setup(); site=web.TCPSite(runner,args.host,args.port); await site.start(); print(f"[LLM REQUIRED] endpoint={args.model_url} model={world.model}",flush=True); print(f"Emergence World recreation: http://{args.host}:{args.port}",flush=True)
     task=asyncio.create_task(world.run())
     try:

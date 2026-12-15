@@ -35,7 +35,7 @@ async def main(args):
             db.execute("DELETE FROM world_state")
         print(f"[WORLD] reset checkpoint: {args.db}",flush=True)
     world=World(args.db,args.seed,args.model_url,args.model); world.loop=asyncio.get_running_loop(); world.tick_seconds=args.tick_seconds; world.running=args.autostart
-    app=await create_app(world); runner=web.AppRunner(app); await runner.setup(); site=web.TCPSite(runner,args.host,args.port); await site.start(); print(f"[LLM REQUIRED] endpoint={args.model_url} model={world.model}",flush=True); print(f"Emergence World recreation: http://{args.host}:{args.port}",flush=True)
+    app=await create_app(world); runner=web.AppRunner(app); await runner.setup(); site=web.TCPSite(runner,args.host,args.port); await site.start(); browser_host="127.0.0.1" if args.host in ("0.0.0.0","::") else args.host; print(f"[LLM REQUIRED] endpoint={args.model_url} model={world.model}",flush=True); print(f"Emergence World recreation: http://{browser_host}:{args.port} (bound to {args.host})",flush=True)
     task=asyncio.create_task(world.run())
     try:
         while True: await asyncio.sleep(.5)

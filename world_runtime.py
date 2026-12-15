@@ -154,7 +154,7 @@ class ModelClient:
         if not self.model: self.discover()
         context={"date":f"day {world.world_day}, {world.hour}:00","weather":world.weather,"agent":asdict(agent),"nearby":world.execute(agent.name,"get_nearby",{}),"available_tools":world.visible_tools(agent)}
         messages=[{"role":"system","content":f"You are {agent.name}, a citizen of Emergence World. You are a {agent.role}. Act according to your personality and goals. Reason through the situation briefly inside <think> and </think> tags, then choose exactly one available tool. After the closing tag, return a JSON object with keys tool and arguments. Your reasoning and response are visible to the world observer. Do not describe the platform or experiment."},{"role":"user","content":json.dumps(context,default=str)}]
-        print(f"[LLM] START agent={agent.name} model={self.model}",flush=True); r=requests.post(self.base+'/chat/completions',json={"model":self.model,"messages":messages,"temperature":.7,"max_tokens":250,"stream":True},stream=True,timeout=45); r.raise_for_status(); chunks=[]; reasoning=[]
+        print(f"[LLM] START agent={agent.name} model={self.model} token_limit=server_default",flush=True); r=requests.post(self.base+'/chat/completions',json={"model":self.model,"messages":messages,"temperature":.7,"stream":True},stream=True,timeout=180); r.raise_for_status(); chunks=[]; reasoning=[]
         for line in r.iter_lines(decode_unicode=True):
             if not line or not line.startswith("data:"): continue
             raw=line[5:].strip()

@@ -1,5 +1,6 @@
 from __future__ import annotations
-import asyncio, json, random, re, sqlite3, time, uuid
+import asyncio, json, random, re, sqlite3, threading, time, uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,7 +16,7 @@ class AgentState:
 
 class World:
     def __init__(self,db_path="world.db",seed=42,model_url="http://127.0.0.1:5933/v1",model=None,use_model=False):
-        self.db_path=db_path; self.seed=seed; self.rng=random.Random(seed); self.model_url=model_url.rstrip('/'); self.model=model; self.use_model=True; self.model_client=ModelClient(self.model_url,self.model); self.world_day=1; self.hour=8; self.weather={"condition":"clear","temperature_c":18}; self.agents={}; self.landmarks={}; self.proposals=[]; self.pitches=[]; self.billboard=[]; self.blogs=[]; self.events=[]; self.reasoning=[]; self.reasoning_archive=[]; self.responses=[]; self.live_response=""; self.live_reasoning=""; self.turn_index=0; self.running=False; self.tick_seconds=3; self.listeners=[]; self.loop=None; self._memory_conn=sqlite3.connect(":memory:",check_same_thread=False) if db_path==":memory:" else None; self._init_db(); self._load_or_seed(); self.model=self.model_client.discover()
+        self.db_path=db_path; self.seed=seed; self.rng=random.Random(seed); self.model_url=model_url.rstrip('/'); self.model=model; self.use_model=True; self.model_client=ModelClient(self.model_url,self.model); self.world_day=1; self.hour=8; self.weather={"condition":"clear","temperature_c":18}; self.agents={}; self.landmarks={}; self.proposals=[]; self.pitches=[]; self.billboard=[]; self.blogs=[]; self.events=[]; self.reasoning=[]; self.reasoning_archive=[]; self.responses=[]; self.live_response=""; self.live_reasoning=""; self.response_by_agent={}; self.reasoning_by_agent={}; self.turn_index=0; self.running=False; self.tick_seconds=3; self.workers=10; self.listeners=[]; self.loop=None; self.stream_lock=threading.Lock(); self._memory_conn=sqlite3.connect(":memory:",check_same_thread=False) if db_path==":memory:" else None; self._init_db(); self._load_or_seed(); self.model=self.model_client.discover()
     def _db(self): return self._memory_conn or sqlite3.connect(self.db_path)
     def _init_db(self):
         with self._db() as d: d.execute("CREATE TABLE IF NOT EXISTS world_state (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL)")
@@ -43,9 +44,12 @@ class World:
         if self.loop and running is not self.loop: self.loop.call_soon_threadsafe(self._broadcast_now)
         else: self._broadcast_now()
     def stream_model_text(self,agent,kind,text):
-        if kind=="reasoning": self.live_reasoning+=text
-        else: self.live_response+=text
+        with self.stream_lock:
+            if kind=="reasoning": self.live_reasoning+=text; self.reasoning_by_agent[agent]=self.reasoning_by_agent.get(agent,"")+text
+            else: self.live_response+=text; self.response_by_agent[agent]=self.response_by_agent.get(agent,"")+text
         self.broadcast()
+    def nearby(self,a):
+        return [{"name":x.name,"location":x.location,"distance":round(((x.x-a.x)**2+(x.z-a.z)**2)**.5,1)} for x in self.agents.values() if x.name!=a.name and ((x.x-a.x)**2+(x.z-a.z)**2)**.5<=25]
     def snapshot(self):
         return {"day":self.world_day,"hour":self.hour,"weather":self.weather,"model_mode":"local-llm","model":self.model,"agents":{k:asdict(v) for k,v in self.agents.items()},"landmarks":self.landmarks,"proposals":self.proposals[-20:],"pitches":self.pitches[-20:],"billboard":self.billboard[-30:],"blogs":self.blogs[-20:],"events":self.events[-40:],"reasoning":self.reasoning[-30:],"reasoning_all":self.reasoning_archive[-5000:],"live_response":self.live_response,"live_reasoning":self.live_reasoning,"responses_all":self.responses[-500:],"running":self.running}
     def visible_tools(self,agent):
@@ -132,15 +136,21 @@ class World:
     def tick(self):
         living=[a for a in self.agents.values() if a.alive]
         if not living: self.running=False; return
-        a=living[self.turn_index%len(living)]; self.turn_index+=1; a.energy=max(0,a.energy-.3); a.knowledge=max(0,a.knowledge-.2); a.influence=max(0,a.influence-.1)
-        try: decision=self.model_client.decide(a,self)
-        except Exception as exc:
-            self.running=False; self.events.append({"day":self.world_day,"hour":self.hour,"text":f"Model turn stopped: {type(exc).__name__}: {exc}","kind":"system"}); self.save(); self.broadcast(); return
-        tool,args,why=decision; trace={"day":self.world_day,"hour":self.hour,"agent":a.name,"role":a.role,"text":why,"tool":tool}; self.reasoning.append(trace); self.reasoning_archive.append(trace); self.reasoning_archive=self.reasoning_archive[-5000:]; result=self.execute(a.name,tool,args); self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} used {tool}: {json.dumps(result)[:180]}","kind":"tool"})
-        if a.energy<=0: a.alive=False; self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} has died after prolonged energy depletion.","kind":"death"})
-        self.responses.append({"day":self.world_day,"hour":self.hour,"agent":a.name,"response":self.live_response,"reasoning":self.live_reasoning,"tool":tool}); self.live_response=""; self.live_reasoning=""; self.hour+=1
-        if self.hour>=24: self.hour=0; self.world_day+=1; self.weather={"condition":self.rng.choice(["clear","cloudy","rain","wind"]),"temperature_c":round(self.rng.uniform(5,28),1)}
-        self.save(); self.broadcast()
+        selected=[living[(self.turn_index+i)%len(living)] for i in range(min(self.workers,len(living)))]; self.turn_index+=len(selected)
+        for a in selected: a.energy=max(0,a.energy-.3); a.knowledge=max(0,a.knowledge-.2); a.influence=max(0,a.influence-.1)
+        print(f"[THREADS] dispatching {len(selected)} citizen model turns with {self.workers} workers",flush=True)
+        def decide(a):
+            try: return a,self.model_client.decide(a,self),None
+            except Exception as exc: return a,None,exc
+        with ThreadPoolExecutor(max_workers=self.workers,thread_name_prefix="citizen") as pool: results=list(pool.map(decide,selected))
+        for a,decision,error in results:
+            if error:
+                self.running=False; self.events.append({"day":self.world_day,"hour":self.hour,"text":f"Model turn stopped for {a.name}: {type(error).__name__}: {error}","kind":"system"}); self.save(); self.broadcast(); return
+            tool,args,why=decision; trace={"day":self.world_day,"hour":self.hour,"agent":a.name,"role":a.role,"text":why,"tool":tool}; self.reasoning.append(trace); self.reasoning_archive.append(trace); self.reasoning_archive=self.reasoning_archive[-5000:]; result=self.execute(a.name,tool,args); self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} used {tool}: {json.dumps(result)[:180]}","kind":"tool"})
+            if a.energy<=0: a.alive=False; self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} has died after prolonged energy depletion.","kind":"death"})
+            self.responses.append({"day":self.world_day,"hour":self.hour,"agent":a.name,"response":self.response_by_agent.pop(a.name,""),"reasoning":self.reasoning_by_agent.pop(a.name,""),"tool":tool}); self.hour+=1
+            if self.hour>=24: self.hour=0; self.world_day+=1; self.weather={"condition":self.rng.choice(["clear","cloudy","rain","wind"]),"temperature_c":round(self.rng.uniform(5,28),1)}
+        self.live_response=""; self.live_reasoning=""; self.save(); self.broadcast()
     async def run(self):
         while True:
             if self.running: await asyncio.to_thread(self.tick)
@@ -152,7 +162,7 @@ class ModelClient:
         r=requests.get(self.base+'/models',timeout=8); r.raise_for_status(); self.model=self.model or r.json().get('data',[{}])[0].get('id'); return self.model
     def decide(self,agent,world):
         if not self.model: self.discover()
-        context={"date":f"day {world.world_day}, {world.hour}:00","weather":world.weather,"agent":asdict(agent),"nearby":world.execute(agent.name,"get_nearby",{}),"available_tools":world.visible_tools(agent)}
+        context={"date":f"day {world.world_day}, {world.hour}:00","weather":world.weather,"agent":asdict(agent),"nearby":world.nearby(agent),"available_tools":world.visible_tools(agent)}
         messages=[{"role":"system","content":f"You are {agent.name}, a citizen of Emergence World. You are a {agent.role}. Act according to your personality and goals. Reason through the situation briefly inside <think> and </think> tags, then choose exactly one available tool. After the closing tag, return a JSON object with keys tool and arguments. Your reasoning and response are visible to the world observer. Do not describe the platform or experiment."},{"role":"user","content":json.dumps(context,default=str)}]
         print(f"[LLM] START agent={agent.name} model={self.model} token_limit=server_default",flush=True); r=requests.post(self.base+'/chat/completions',json={"model":self.model,"messages":messages,"temperature":.7,"stream":True},stream=True,timeout=180); r.raise_for_status(); chunks=[]; reasoning=[]
         for line in r.iter_lines(decode_unicode=True):

@@ -14,8 +14,10 @@ Open `http://127.0.0.1:6230`. The viewer receives live state over `/ws`. Use `--
 To reset the local recreation to Day 1, stop the current process and restart with `--reset`:
 
 ```bash
-python app.py --reset --autostart
+python app.py --reset --autostart --workers 10
 ```
+
+Each world tick dispatches citizen model requests through a thread pool. `--workers` controls the maximum number of concurrent llama-server requests; tool mutations and clock advancement are then committed in deterministic citizen order. Set it to `1` for serialized debugging.
 
 The recreation uses a controllable local-time tick for practical research. The documented 1:1 real-time behavior can be approximated with `--tick-seconds 3600` (one simulated hour per wall-clock hour), while the default is accelerated for development.
 

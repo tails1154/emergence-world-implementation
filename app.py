@@ -34,8 +34,8 @@ async def main(args):
             db.execute("CREATE TABLE IF NOT EXISTS world_state (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL)")
             db.execute("DELETE FROM world_state")
         print(f"[WORLD] reset checkpoint: {args.db}",flush=True)
-    world=World(args.db,args.seed,args.model_url,args.model); world.loop=asyncio.get_running_loop(); world.tick_seconds=args.tick_seconds; world.running=args.autostart
-    app=await create_app(world); runner=web.AppRunner(app); await runner.setup(); site=web.TCPSite(runner,args.host,args.port); await site.start(); browser_host="127.0.0.1" if args.host in ("0.0.0.0","::") else args.host; print(f"[LLM REQUIRED] endpoint={args.model_url} model={world.model}",flush=True); print(f"Emergence World recreation: http://{browser_host}:{args.port} (bound to {args.host})",flush=True)
+    world=World(args.db,args.seed,args.model_url,args.model); world.loop=asyncio.get_running_loop(); world.tick_seconds=args.tick_seconds; world.workers=max(1,args.workers); world.running=args.autostart
+    app=await create_app(world); runner=web.AppRunner(app); await runner.setup(); site=web.TCPSite(runner,args.host,args.port); await site.start(); browser_host="127.0.0.1" if args.host in ("0.0.0.0","::") else args.host; print(f"[LLM REQUIRED] endpoint={args.model_url} model={world.model} workers={world.workers}",flush=True); print(f"Emergence World recreation: http://{browser_host}:{args.port} (bound to {args.host})",flush=True)
     task=asyncio.create_task(world.run())
     try:
         while True: await asyncio.sleep(.5)
@@ -43,4 +43,4 @@ async def main(args):
     finally: world.running=False; task.cancel(); await runner.cleanup()
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser(); p.add_argument('--host',default='0.0.0.0'); p.add_argument('--port',type=int,default=6230); p.add_argument('--db',default='world.db'); p.add_argument('--seed',type=int,default=42); p.add_argument('--tick-seconds',type=float,default=3); p.add_argument('--model-url',default='http://127.0.0.1:5933/v1'); p.add_argument('--model'); p.add_argument('--reset',action='store_true',help='reset this recreation to a fresh Day 1 checkpoint'); p.add_argument('--autostart',action='store_true'); a=p.parse_args(); asyncio.run(main(a))
+    p=argparse.ArgumentParser(); p.add_argument('--host',default='0.0.0.0'); p.add_argument('--port',type=int,default=6230); p.add_argument('--db',default='world.db'); p.add_argument('--seed',type=int,default=42); p.add_argument('--tick-seconds',type=float,default=3); p.add_argument('--workers',type=int,default=10,help='concurrent citizen model requests per world tick'); p.add_argument('--model-url',default='http://127.0.0.1:5933/v1'); p.add_argument('--model'); p.add_argument('--reset',action='store_true',help='reset this recreation to a fresh Day 1 checkpoint'); p.add_argument('--autostart',action='store_true'); a=p.parse_args(); asyncio.run(main(a))

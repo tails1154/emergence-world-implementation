@@ -1,4 +1,4 @@
-import argparse, asyncio, json
+import argparse, asyncio, json, sqlite3
 from pathlib import Path
 from aiohttp import web
 from world_runtime import World
@@ -6,8 +6,8 @@ from world_runtime import World
 ROOT=Path(__file__).parent
 INDEX=(ROOT/"web"/"index.html").read_text()
 INDEX=INDEX.replace(".reasoning{height:245px", ".reasoning-all{height:360px}.reasoning{height:245px")
-INDEX=INDEX.replace('<section class="panel"><h2>TOWN HALL GOVERNANCE</h2>', '<section class="panel wide"><h2>ALL MODEL REASONING</h2><div class="content reasoning reasoning-all" id="reasoningAll">No model reasoning received yet.</div></section><section class="panel"><h2>TOWN HALL GOVERNANCE</h2>')
-INDEX=INDEX.replace(";$('proposals').innerHTML=", ";$('reasoningAll').innerHTML=(s.reasoning_all||[]).slice().reverse().map(r=>`<div class=\"event\"><span class=\"tag\">D${r.day} ${String(r.hour).padStart(2,'0')}:00 • ${esc(r.agent)}</span><br>${esc(r.text)}<br><span class=\"muted\">selected tool: ${esc(r.tool)}</span></div>`).join('')||'No model reasoning received yet.';$('proposals').innerHTML=")
+INDEX=INDEX.replace('<section class="panel"><h2>TOWN HALL GOVERNANCE</h2>', '<section class="panel wide"><h2>LIVE MODEL RESPONSE STREAM</h2><div class="content reasoning reasoning-all" id="liveResponse">Waiting for the next llama-server response...</div></section><section class="panel wide"><h2>ALL MODEL RESPONSES</h2><div class="content reasoning reasoning-all" id="responseAll">No model responses received yet.</div></section><section class="panel wide"><h2>ALL MODEL REASONING</h2><div class="content reasoning reasoning-all" id="reasoningAll">No model reasoning received yet.</div></section><section class="panel"><h2>TOWN HALL GOVERNANCE</h2>')
+INDEX=INDEX.replace(";$('proposals').innerHTML=", ";$('liveResponse').textContent=s.live_response||'Waiting for the next llama-server response...';$('responseAll').innerHTML=(s.responses_all||[]).slice().reverse().map(r=>`<div class=\"event\"><span class=\"tag\">D${r.day} ${String(r.hour).padStart(2,'0')}:00 • ${esc(r.agent)}</span><br>${esc(r.response||'')}</div>`).join('')||'No model responses received yet.';$('reasoningAll').innerHTML=(s.reasoning_all||[]).slice().reverse().map(r=>`<div class=\"event\"><span class=\"tag\">D${r.day} ${String(r.hour).padStart(2,'0')}:00 • ${esc(r.agent)}</span><br>${esc(r.text)}<br><span class=\"muted\">selected tool: ${esc(r.tool)}</span></div>`).join('')||'No model reasoning received yet.';$('proposals').innerHTML=")
 
 async def create_app(world):
     app=web.Application()
@@ -29,8 +29,11 @@ async def create_app(world):
     return app
 
 async def main(args):
+    if args.reset:
+        with sqlite3.connect(args.db) as db: db.execute("DELETE FROM world_state")
+        print(f"[WORLD] reset checkpoint: {args.db}",flush=True)
     world=World(args.db,args.seed,args.model_url,args.model); world.tick_seconds=args.tick_seconds; world.running=args.autostart
-    app=await create_app(world); runner=web.AppRunner(app); await runner.setup(); site=web.TCPSite(runner,args.host,args.port); await site.start(); print(f"Emergence World recreation: http://{args.host}:{args.port}")
+    app=await create_app(world); runner=web.AppRunner(app); await runner.setup(); site=web.TCPSite(runner,args.host,args.port); await site.start(); print(f"[LLM REQUIRED] endpoint={args.model_url} model={world.model}",flush=True); print(f"Emergence World recreation: http://{args.host}:{args.port}",flush=True)
     task=asyncio.create_task(world.run())
     try:
         while True: await asyncio.sleep(.5)
@@ -38,4 +41,4 @@ async def main(args):
     finally: world.running=False; task.cancel(); await runner.cleanup()
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser(); p.add_argument('--host',default='0.0.0.0'); p.add_argument('--port',type=int,default=6230); p.add_argument('--db',default='world.db'); p.add_argument('--seed',type=int,default=42); p.add_argument('--tick-seconds',type=float,default=3); p.add_argument('--model-url',default='http://127.0.0.1:5933/v1'); p.add_argument('--model'); p.add_argument('--autostart',action='store_true'); a=p.parse_args(); asyncio.run(main(a))
+    p=argparse.ArgumentParser(); p.add_argument('--host',default='0.0.0.0'); p.add_argument('--port',type=int,default=6230); p.add_argument('--db',default='world.db'); p.add_argument('--seed',type=int,default=42); p.add_argument('--tick-seconds',type=float,default=3); p.add_argument('--model-url',default='http://127.0.0.1:5933/v1'); p.add_argument('--model'); p.add_argument('--reset',action='store_true',help='reset this recreation to a fresh Day 1 checkpoint'); p.add_argument('--autostart',action='store_true'); a=p.parse_args(); asyncio.run(main(a))

@@ -153,7 +153,7 @@ class ModelClient:
     def decide(self,agent,world):
         if not self.model: self.discover()
         context={"date":f"day {world.world_day}, {world.hour}:00","weather":world.weather,"agent":asdict(agent),"nearby":world.execute(agent.name,"get_nearby",{}),"available_tools":world.visible_tools(agent)}
-        messages=[{"role":"system","content":f"You are {agent.name}, a citizen of Emergence World. You are a {agent.role}. Act according to your personality and goals. Choose exactly one available tool per turn. Return only JSON with keys tool and arguments. Do not describe the platform or experiment."},{"role":"user","content":json.dumps(context,default=str)}]
+        messages=[{"role":"system","content":f"You are {agent.name}, a citizen of Emergence World. You are a {agent.role}. Act according to your personality and goals. Reason through the situation briefly inside <think> and </think> tags, then choose exactly one available tool. After the closing tag, return a JSON object with keys tool and arguments. Your reasoning and response are visible to the world observer. Do not describe the platform or experiment."},{"role":"user","content":json.dumps(context,default=str)}]
         print(f"[LLM] START agent={agent.name} model={self.model}",flush=True); r=requests.post(self.base+'/chat/completions',json={"model":self.model,"messages":messages,"temperature":.7,"max_tokens":250,"stream":True},stream=True,timeout=45); r.raise_for_status(); chunks=[]; reasoning=[]
         for line in r.iter_lines(decode_unicode=True):
             if not line or not line.startswith("data:"): continue
@@ -168,12 +168,13 @@ class ModelClient:
         if not text and reasoning: text="".join(reasoning)
         print(f"[LLM] END agent={agent.name} response={text[:500]!r}",flush=True)
         start=text.find('{'); end=text.rfind('}')
+        thought_matches=re.findall(r"<think>(.*?)</think>",text,re.IGNORECASE|re.DOTALL); thought="\n".join(thought_matches).strip()
         if start<0 or end<=start:
             available=world.visible_tools(agent); tool=next((name for name in re.findall(r"[A-Za-z_][A-Za-z0-9_]*",text) if name in available),None)
             if tool:
                 print(f"[LLM] PARSED_NATURAL_DECISION agent={agent.name} tool={tool}",flush=True)
-                return (tool,{},text[-1000:])
+                return (tool,{},thought or text[-1000:])
             raise ValueError("model did not return JSON or name an available tool")
         data=json.loads(text[start:end+1]); tool=data.get("tool"); args=data.get("arguments",{})
         if tool not in world.visible_tools(agent): raise ValueError(f"model selected unavailable tool: {tool}")
-        return (tool,args,data.get("reasoning","The citizen selected this action based on current context."))
+        return (tool,args,thought or data.get("reasoning","The citizen selected this action based on current context."))

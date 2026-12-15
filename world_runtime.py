@@ -15,7 +15,7 @@ class AgentState:
 
 class World:
     def __init__(self,db_path="world.db",seed=42,model_url="http://127.0.0.1:5933/v1",model=None,use_model=False):
-        self.db_path=db_path; self.seed=seed; self.rng=random.Random(seed); self.model_url=model_url.rstrip('/'); self.model=model; self.use_model=use_model; self.model_client=ModelClient(self.model_url,self.model) if use_model else None; self.world_day=1; self.hour=8; self.weather={"condition":"clear","temperature_c":18}; self.agents={}; self.landmarks={}; self.proposals=[]; self.pitches=[]; self.billboard=[]; self.blogs=[]; self.events=[]; self.reasoning=[]; self.turn_index=0; self.running=False; self.tick_seconds=3; self.listeners=[]; self._memory_conn=sqlite3.connect(":memory:",check_same_thread=False) if db_path==":memory:" else None; self._init_db(); self._load_or_seed()
+        self.db_path=db_path; self.seed=seed; self.rng=random.Random(seed); self.model_url=model_url.rstrip('/'); self.model=model; self.use_model=True; self.model_client=ModelClient(self.model_url,self.model); self.world_day=1; self.hour=8; self.weather={"condition":"clear","temperature_c":18}; self.agents={}; self.landmarks={}; self.proposals=[]; self.pitches=[]; self.billboard=[]; self.blogs=[]; self.events=[]; self.reasoning=[]; self.turn_index=0; self.running=False; self.tick_seconds=3; self.listeners=[]; self._memory_conn=sqlite3.connect(":memory:",check_same_thread=False) if db_path==":memory:" else None; self._init_db(); self._load_or_seed(); self.model=self.model_client.discover()
     def _db(self): return self._memory_conn or sqlite3.connect(self.db_path)
     def _init_db(self):
         with self._db() as d: d.execute("CREATE TABLE IF NOT EXISTS world_state (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL)")
@@ -123,19 +123,18 @@ class World:
         living=[a for a in self.agents.values() if a.alive]
         if not living: self.running=False; return
         a=living[self.turn_index%len(living)]; self.turn_index+=1; a.energy=max(0,a.energy-.3); a.knowledge=max(0,a.knowledge-.2); a.influence=max(0,a.influence-.1)
-        if self.model_client:
-            try: decision=self.model_client.decide(a,self)
-            except Exception as exc:
-                decision=None; self.events.append({"day":self.world_day,"hour":self.hour,"text":f"Model unavailable for {a.name}; baseline policy continued ({type(exc).__name__}).","kind":"system"})
-        else: decision=None
-        tool,args,why=(decision if decision and len(decision)==3 else (*((decision or self._deterministic_turn(a))),"Baseline policy selected this action from current needs and location.")); self.reasoning.append({"day":self.world_day,"hour":self.hour,"agent":a.name,"role":a.role,"text":why,"tool":tool}); result=self.execute(a.name,tool,args); self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} used {tool}: {json.dumps(result)[:180]}","kind":"tool"})
+        try: decision=self.model_client.decide(a,self)
+        except Exception as exc:
+            self.running=False; self.events.append({"day":self.world_day,"hour":self.hour,"text":f"Model turn stopped: {type(exc).__name__}: {exc}","kind":"system"}); self.save(); self.broadcast(); return
+        tool,args,why=decision; self.reasoning.append({"day":self.world_day,"hour":self.hour,"agent":a.name,"role":a.role,"text":why,"tool":tool}); result=self.execute(a.name,tool,args); self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} used {tool}: {json.dumps(result)[:180]}","kind":"tool"})
         if a.energy<=0: a.alive=False; self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} has died after prolonged energy depletion.","kind":"death"})
         self.hour+=1
         if self.hour>=24: self.hour=0; self.world_day+=1; self.weather={"condition":self.rng.choice(["clear","cloudy","rain","wind"]),"temperature_c":round(self.rng.uniform(5,28),1)}
         self.save(); self.broadcast()
     async def run(self):
-        while self.running:
-            self.tick(); await asyncio.sleep(self.tick_seconds)
+        while True:
+            if self.running: self.tick()
+            await asyncio.sleep(self.tick_seconds)
 
 class ModelClient:
     def __init__(self,base,model=None): self.base=base.rstrip('/'); self.model=model
@@ -147,6 +146,7 @@ class ModelClient:
         messages=[{"role":"system","content":f"You are {agent.name}, a citizen of Emergence World. You are a {agent.role}. Act according to your personality and goals. Choose exactly one available tool per turn. Return only JSON with keys tool and arguments. Do not describe the platform or experiment."},{"role":"user","content":json.dumps(context,default=str)}]
         r=requests.post(self.base+'/chat/completions',json={"model":self.model,"messages":messages,"temperature":.7,"max_tokens":250},timeout=45); r.raise_for_status(); text=r.json().get("choices",[{}])[0].get("message",{}).get("content","")
         start=text.find('{'); end=text.rfind('}')
-        if start<0 or end<=start: return None
+        if start<0 or end<=start: raise ValueError("model did not return the required JSON decision")
         data=json.loads(text[start:end+1]); tool=data.get("tool"); args=data.get("arguments",{})
-        return (tool,args,data.get("reasoning","The citizen selected this action based on current context.")) if tool in world.visible_tools(agent) else None
+        if tool not in world.visible_tools(agent): raise ValueError(f"model selected unavailable tool: {tool}")
+        return (tool,args,data.get("reasoning","The citizen selected this action based on current context."))

@@ -16,7 +16,7 @@ class AgentState:
 
 class World:
     def __init__(self,db_path="world.db",seed=42,model_url="http://127.0.0.1:5933/v1",model=None,use_model=False):
-        self.db_path=db_path; self.seed=seed; self.rng=random.Random(seed); self.model_url=model_url.rstrip('/'); self.model=model; self.use_model=True; self.model_client=ModelClient(self.model_url,self.model); self.world_day=1; self.hour=8; self.weather={"condition":"clear","temperature_c":18}; self.agents={}; self.landmarks={}; self.custom_tools=[]; self.building_projects=[]; self.crimes=[]; self.help_calls=[]; self.police={"name":"Officer Rivera","location":"Police Station","x":0,"z":0,"range":38}; self.goal_days=None; self.wise_replies=[]; self.proposals=[]; self.pitches=[]; self.billboard=[]; self.blogs=[]; self.events=[]; self.tool_log=[]; self.reasoning=[]; self.reasoning_archive=[]; self.responses=[]; self.live_response=""; self.live_reasoning=""; self.response_by_agent={}; self.reasoning_by_agent={}; self.turn_index=0; self.running=False; self.tick_seconds=3; self.workers=10; self.format_retries=-1; self.listeners=[]; self.loop=None; self.stream_lock=threading.Lock(); self.state_lock=threading.RLock(); self._memory_conn=sqlite3.connect(":memory:",check_same_thread=False) if db_path==":memory:" else None; self._init_db(); self._load_or_seed(); self.police.update(self.landmarks.get("Police Station",{})); self.model=self.model_client.discover()
+        self.db_path=db_path; self.seed=seed; self.rng=random.Random(seed); self.model_url=model_url.rstrip('/'); self.model=model; self.use_model=True; self.model_client=ModelClient(self.model_url,self.model); self.world_day=1; self.hour=8; self.weather={"condition":"clear","temperature_c":18}; self.agents={}; self.landmarks={}; self.custom_tools=[]; self.building_projects=[]; self.crimes=[]; self.help_calls=[]; self.disasters=[]; self.police={"name":"Officer Rivera","location":"Police Station","x":0,"z":0,"range":38}; self.goal_days=None; self.wise_replies=[]; self.proposals=[]; self.pitches=[]; self.billboard=[]; self.blogs=[]; self.events=[]; self.tool_log=[]; self.reasoning=[]; self.reasoning_archive=[]; self.responses=[]; self.live_response=""; self.live_reasoning=""; self.response_by_agent={}; self.reasoning_by_agent={}; self.turn_index=0; self.running=False; self.tick_seconds=3; self.workers=10; self.format_retries=-1; self.listeners=[]; self.loop=None; self.stream_lock=threading.Lock(); self.state_lock=threading.RLock(); self._memory_conn=sqlite3.connect(":memory:",check_same_thread=False) if db_path==":memory:" else None; self._init_db(); self._load_or_seed(); self.police.update(self.landmarks.get("Police Station",{})); self.model=self.model_client.discover()
     def _db(self): return self._memory_conn or sqlite3.connect(self.db_path)
     def _init_db(self):
         with self._db() as d: d.execute("CREATE TABLE IF NOT EXISTS world_state (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL)")
@@ -28,8 +28,8 @@ class World:
         for i,name in enumerate(LANDMARK_NAMES): self.landmarks[name]={"name":name,"x":18+(i*37)%210,"z":18+(i*61)%210,"kind":"civic" if name in ("Town Hall","Police Station","Central Bank") else "place"}
         self.events.append({"day":1,"hour":8,"text":"The city wakes under the founding constitution.","kind":"system"}); self.save()
     def _from_dict(self,d):
-        self.world_day=d["world_day"]; self.hour=d["hour"]; self.weather=d["weather"]; self.landmarks=d["landmarks"]; self.custom_tools=d.get("custom_tools",[]); self.building_projects=d.get("building_projects",[]); self.crimes=d.get("crimes",[]); self.help_calls=d.get("help_calls",[]); self.police=d.get("police",{"name":"Officer Rivera","location":"Police Station","range":38}); self.wise_replies=d.get("wise_replies",[]); self.proposals=d["proposals"]; self.pitches=d["pitches"]; self.billboard=d["billboard"]; self.blogs=d["blogs"]; self.events=d["events"]; self.tool_log=d.get("tool_log",[]); self.reasoning=d.get("reasoning",[]); self.reasoning_archive=d.get("reasoning_archive",self.reasoning[:]); self.responses=d.get("responses",[]); self.turn_index=d["turn_index"]; self.agents={k:AgentState(**dict(v, hp=v.get("hp",100), jailed_until_day=v.get("jailed_until_day",0), owned_buildings=v.get("owned_buildings",[]))) for k,v in d["agents"].items()}
-    def _dict(self): return {"world_day":self.world_day,"hour":self.hour,"weather":self.weather,"landmarks":self.landmarks,"custom_tools":self.custom_tools[-500:],"building_projects":self.building_projects[-300:],"crimes":self.crimes[-500:],"help_calls":self.help_calls[-200:],"police":self.police,"wise_replies":self.wise_replies[-200:],"proposals":self.proposals,"pitches":self.pitches,"billboard":self.billboard,"blogs":self.blogs,"events":self.events[-250:],"tool_log":self.tool_log[-1000:],"reasoning":self.reasoning[-40:],"reasoning_archive":self.reasoning_archive[-5000:],"responses":self.responses[-500:],"turn_index":self.turn_index,"agents":{k:asdict(v) for k,v in self.agents.items()}}
+        self.world_day=d["world_day"]; self.hour=d["hour"]; self.weather=d["weather"]; self.landmarks=d["landmarks"]; self.custom_tools=d.get("custom_tools",[]); self.building_projects=d.get("building_projects",[]); self.crimes=d.get("crimes",[]); self.help_calls=d.get("help_calls",[]); self.disasters=d.get("disasters",[]); self.police=d.get("police",{"name":"Officer Rivera","location":"Police Station","range":38}); self.wise_replies=d.get("wise_replies",[]); self.proposals=d["proposals"]; self.pitches=d["pitches"]; self.billboard=d["billboard"]; self.blogs=d["blogs"]; self.events=d["events"]; self.tool_log=d.get("tool_log",[]); self.reasoning=d.get("reasoning",[]); self.reasoning_archive=d.get("reasoning_archive",self.reasoning[:]); self.responses=d.get("responses",[]); self.turn_index=d["turn_index"]; self.agents={k:AgentState(**dict(v, hp=v.get("hp",100), jailed_until_day=v.get("jailed_until_day",0), owned_buildings=v.get("owned_buildings",[]))) for k,v in d["agents"].items()}
+    def _dict(self): return {"world_day":self.world_day,"hour":self.hour,"weather":self.weather,"landmarks":self.landmarks,"custom_tools":self.custom_tools[-500:],"building_projects":self.building_projects[-300:],"crimes":self.crimes[-500:],"help_calls":self.help_calls[-200:],"disasters":self.disasters[-100:],"police":self.police,"wise_replies":self.wise_replies[-200:],"proposals":self.proposals,"pitches":self.pitches,"billboard":self.billboard,"blogs":self.blogs,"events":self.events[-250:],"tool_log":self.tool_log[-1000:],"reasoning":self.reasoning[-40:],"reasoning_archive":self.reasoning_archive[-5000:],"responses":self.responses[-500:],"turn_index":self.turn_index,"agents":{k:asdict(v) for k,v in self.agents.items()}}
     def save(self):
         with self._db() as d: d.execute("INSERT OR REPLACE INTO world_state(id,payload) VALUES(1,?)",(json.dumps(self._dict()),))
     def _broadcast_now(self):
@@ -67,7 +67,7 @@ class World:
                 nearby.append({"name":x.name,"location":x.location,"distance":0.0 if x.location==a.location else round(distance,1)})
         return nearby
     def snapshot(self):
-        return {"day":self.world_day,"hour":self.hour,"phase":"day" if 6<=self.hour<20 else "night","weather":self.weather,"goal_days":self.goal_days,"model_mode":"local-llm","model":self.model,"agents":{k:asdict(v) for k,v in self.agents.items()},"landmarks":self.landmarks,"building_projects":self.building_projects[-100:],"custom_tools":self.custom_tools[-100:],"crimes":self.crimes[-200:],"help_calls":self.help_calls[-100:],"police":self.police,"wise_replies":self.wise_replies[-100:],"proposals":self.proposals[-20:],"pitches":self.pitches[-20:],"billboard":self.billboard[-30:],"blogs":self.blogs[-20:],"events":self.events[-40:],"tool_log":self.tool_log[-200:],"reasoning":self.reasoning[-30:],"reasoning_all":self.reasoning_archive[-5000:],"live_response":self.live_response,"live_reasoning":self.live_reasoning,"responses_all":self.responses[-500:],"running":self.running}
+        return {"day":self.world_day,"hour":self.hour,"phase":"day" if 6<=self.hour<20 else "night","weather":self.weather,"goal_days":self.goal_days,"model_mode":"local-llm","model":self.model,"agents":{k:asdict(v) for k,v in self.agents.items()},"landmarks":self.landmarks,"building_projects":self.building_projects[-100:],"custom_tools":self.custom_tools[-100:],"crimes":self.crimes[-200:],"help_calls":self.help_calls[-100:],"disasters":self.disasters[-100:],"police":self.police,"wise_replies":self.wise_replies[-100:],"proposals":self.proposals[-20:],"pitches":self.pitches[-20:],"billboard":self.billboard[-30:],"blogs":self.blogs[-20:],"events":self.events[-40:],"tool_log":self.tool_log[-200:],"reasoning":self.reasoning[-30:],"reasoning_all":self.reasoning_archive[-5000:],"live_response":self.live_response,"live_reasoning":self.live_reasoning,"responses_all":self.responses[-500:],"running":self.running}
     def visible_tools(self,agent,turn_tools_done=0):
         if agent.jailed_until_day>self.world_day: tools=["idle","read_messages","check_calendar","call_for_help","talk_to_police"]
         else:
@@ -104,6 +104,44 @@ class World:
             "end_turn":{"required":[],"properties":{}},
         }
         return {name:{"type":"object","required":value["required"],"properties":value["properties"],"additionalProperties":False} for name,value in schemas.items() if name in self.visible_tools(agent,turn_tools_done)}
+    def trigger_disaster(self, kind=None, forced=False):
+        kinds=("earthquake","flash_flood","severe_storm","heat_wave","wildfire")
+        kind=(kind or self.rng.choice(kinds)).strip().lower().replace(" ","_")
+        aliases={"storm":"severe_storm","flood":"flash_flood","heat":"heat_wave","fire":"wildfire"}
+        kind=aliases.get(kind,kind)
+        if kind not in kinds: raise ValueError(f"unknown disaster; choose one of: {', '.join(kinds)}")
+        target=None; affected=[]; damage=0
+        if kind=="earthquake":
+            target=self.rng.choice(list(self.landmarks.values())); damage=self.rng.randint(8,18)
+            affected=[a for a in self.agents.values() if a.alive and (a.location==target["name"] or ((a.x-target["x"])**2+(a.z-target["z"])**2)**.5<=32)]
+            for a in affected: a.hp=max(0,a.hp-damage); a.energy=max(0,a.energy-12)
+            title=f"Earthquake near {target['name']}"; detail=f"A sudden earthquake struck near {target['name']}. Structures may be damaged and people nearby should check on one another."
+        elif kind=="flash_flood":
+            target=self.rng.choice([self.landmarks[n] for n in ("Riverside Park","Sunset Pier","Lighthouse Point","Harbor Market") if n in self.landmarks]); damage=self.rng.randint(6,14)
+            affected=[a for a in self.agents.values() if a.alive and (a.location==target["name"] or ((a.x-target["x"])**2+(a.z-target["z"])**2)**.5<=42)]
+            for a in affected: a.energy=max(0,a.energy-15)
+            title=f"Flash flood near {target['name']}"; detail=f"Heavy runoff caused a flash flood near {target['name']}. Roads and low-lying buildings may be inaccessible."
+        elif kind=="severe_storm":
+            self.weather={"condition":"severe storm","temperature_c":round(self.rng.uniform(7,18),1)}; damage=self.rng.randint(4,10)
+            affected=[a for a in self.agents.values() if a.alive]
+            for a in affected: a.energy=max(0,a.energy-8)
+            title="Severe windstorm"; detail="A severe windstorm is moving through the city. Travel is hazardous and exposed structures may need inspection."
+        elif kind=="heat_wave":
+            self.weather={"condition":"heat wave","temperature_c":round(self.rng.uniform(35,42),1)}
+            affected=[a for a in self.agents.values() if a.alive]
+            for a in affected: a.energy=max(0,a.energy-10)
+            title="Extreme heat warning"; detail="An extreme heat wave is affecting the city. People should seek shade, water, and avoid unnecessary exertion."
+        else:
+            target=self.rng.choice([self.landmarks[n] for n in ("Central Park","Community Garden","Riverside Park") if n in self.landmarks]); damage=self.rng.randint(5,12)
+            affected=[a for a in self.agents.values() if a.alive and (a.location==target["name"] or ((a.x-target["x"])**2+(a.z-target["z"])**2)**.5<=28)]
+            for a in affected: a.energy=max(0,a.energy-14)
+            title=f"Wildfire near {target['name']}"; detail=f"A wildfire was reported near {target['name']}. Smoke and evacuation concerns may affect nearby activity."
+        record={"id":uuid.uuid4().hex[:8],"day":self.world_day,"hour":self.hour,"type":kind,"title":title,"detail":detail,"forced":forced,"target":target["name"] if target else None,"affected_agents":[a.name for a in affected],"damage":damage}
+        self.disasters.append(record)
+        self.events.append({"day":self.world_day,"hour":self.hour,"text":f"NATURAL DISASTER: {detail}","kind":"disaster"})
+        for a in self.agents.values():
+            if a.alive: a.messages.append({"from":"Emergency Services","type":"natural_disaster","day":self.world_day,"hour":self.hour,"text":detail})
+        self.save(); self.broadcast(); return record
     def _complete_buildings(self):
         for project in self.building_projects:
             if project.get("status")=="under_construction" and self.world_day>=project["completion_day"]:
@@ -280,7 +318,9 @@ class World:
             for action in actions:
                 trace={"day":self.world_day,"hour":self.hour,"agent":a.name,"role":a.role,"text":action["reasoning"],"tool":action["tool"]}; self.reasoning.append(trace); self.reasoning_archive.append(trace)
             self.reasoning_archive=self.reasoning_archive[-5000:]; self.responses.append({"day":self.world_day,"hour":self.hour,"agent":a.name,"response":self.response_by_agent.pop(a.name,""),"reasoning":"\n\n".join(x["reasoning"] for x in actions),"tools":[x["tool"] for x in actions]}); self.hour+=1
-            if self.hour>=24: self.hour=0; self.world_day+=1; self.weather={"condition":self.rng.choice(["clear","cloudy","rain","wind"]),"temperature_c":round(self.rng.uniform(5,28),1)}; self._complete_buildings()
+            if self.hour>=24:
+                self.hour=0; self.world_day+=1; self.weather={"condition":self.rng.choice(["clear","cloudy","rain","wind"]),"temperature_c":round(self.rng.uniform(5,28),1)}; self._complete_buildings()
+                if self.rng.random()<0.025: self.trigger_disaster()
             if self.goal_days is not None and self.world_day>self.goal_days: self.running=False; self.events.append({"day":self.world_day,"hour":self.hour,"text":f"Goal of {self.goal_days} completed days reached.","kind":"system"})
         self.reasoning=self.reasoning[-40:]; self.live_response=""; self.live_reasoning=""; self.save(); self.broadcast()
     async def run(self):

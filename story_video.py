@@ -1,0 +1,128 @@
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import requests
+
+
+class StoryVideoBuilder:
+    """Turn accumulated citizen context into a narrated, local MP4 artifact."""
+
+    def __init__(self, model_url: str, model: str, output_dir: str = "artifacts"):
+        self.base = model_url.rstrip("/")
+        self.model = model
+        self.output_dir = Path(output_dir)
+
+    def _chat(self, messages, temperature=0.55):
+        response = requests.post(
+            self.base + "/chat/completions",
+            json={"model": self.model, "messages": messages, "temperature": temperature},
+            timeout=300,
+        )
+        response.raise_for_status()
+        return response.json()["choices"][0]["message"].get("content", "")
+
+    def _reflection(self, name, agent, responses, tool_log, events, target_day):
+        context = {
+            "citizen": agent,
+            "days_completed": target_day,
+            "your_decisions_and_reasoning": responses,
+            "your_tool_calls": tool_log,
+            "relevant_world_events": events,
+        }
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    f"You are {name}, writing a private first-person end-of-period account of your work in the city. "
+                    "Reflect honestly on why you made each important decision, what information shaped it, what you misunderstood, "
+                    "and what you now plan to do. Preserve uncertainty where it existed. Do not mention benchmarks, software, "
+                    "prompts, hidden state, or an audience. Return 3-5 concise paragraphs of natural prose."
+                ),
+            },
+            {"role": "user", "content": json.dumps(context, default=str)},
+        ]
+        return self._chat(messages)
+
+    def _narration(self, reflections, timeline, target_day):
+        prompt = {
+            "days_completed": target_day,
+            "citizen_reflections": reflections,
+            "world_timeline": timeline,
+            "crime_and_police_record": getattr(self, "crime_context", []),
+        }
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    "You are a documentary narrator assembling a dramatic but factual account of a living city. "
+                    "Use the citizens' own reflections and the timeline. Do not invent events. Show contrasting perspectives, "
+                    "causal chains, mistakes, discoveries, and unresolved tensions. Return valid JSON only in this shape: "
+                    '{"title":"...","scenes":[{"heading":"...","narration":"..."}]}. '
+                    "Create 6-12 scenes, with narration suitable for spoken audio and no markdown."
+                ),
+            },
+            {"role": "user", "content": json.dumps(prompt, default=str)},
+        ]
+        text = self._chat(messages, temperature=0.7)
+        start, end = text.find("{"), text.rfind("}")
+        if start >= 0 and end > start:
+            try:
+                data = json.loads(text[start : end + 1])
+                if data.get("scenes"):
+                    return data
+            except json.JSONDecodeError:
+                pass
+        return {"title": f"Emergence World: Days 1-{target_day}", "scenes": [{"heading": "The Record", "narration": text}]}
+
+    def _render_scene(self, scene, index, workdir):
+        text = str(scene.get("narration", "")).strip()
+        heading = str(scene.get("heading", f"Scene {index + 1}")).strip()
+        spoken = f"{heading}. {text}"
+        text_path = workdir / f"scene_{index:03d}.txt"
+        audio_path = workdir / f"scene_{index:03d}.wav"
+        video_path = workdir / f"scene_{index:03d}.mp4"
+        text_path.write_text(heading + "\n\n" + text, encoding="utf-8")
+        subprocess.run(["espeak-ng", "-w", str(audio_path), spoken], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        font = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+        vf = f"drawtext=fontfile={font}:textfile={text_path}:fontcolor=white:fontsize= thirty:line_spacing=12:x=100:y=120:box=1:boxcolor=0x071321cc:boxborderw=24"
+        vf = vf.replace("fontsize= thirty", "fontsize=30")
+        subprocess.run(
+            ["ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=0x08111d:s=1280x720:r=30", "-i", str(audio_path), "-vf", vf, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(video_path)],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        return video_path
+
+    def build(self, world, target_day: int):
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+        agents = list(world.agents.values())
+        events = [e for e in world.events if e.get("day", 0) <= target_day]
+        def reflect(agent):
+            return agent.name, self._reflection(
+                agent.name,
+                {"name": agent.name, "role": agent.role, "memories": agent.memories, "diary": agent.diary, "todos": agent.todos, "location": agent.location, "energy": agent.energy},
+                [r for r in world.responses if r.get("agent") == agent.name and r.get("day", 0) <= target_day],
+                [t for t in world.tool_log if t.get("agent") == agent.name and t.get("day", 0) <= target_day],
+                events,
+                target_day,
+            )
+        with ThreadPoolExecutor(max_workers=min(4, len(agents))) as pool:
+            reflections = dict(pool.map(reflect, agents))
+        self.crime_context = getattr(world, "crimes", []) + getattr(world, "help_calls", [])
+        story = self._narration(reflections, events, target_day)
+        artifact = self.output_dir / f"emergence_world_day_{target_day}.json"
+        artifact.write_text(json.dumps({"target_day": target_day, "reflections": reflections, "story": story}, indent=2), encoding="utf-8")
+        with tempfile.TemporaryDirectory(prefix="emergence-video-") as temp:
+            clips = [self._render_scene(scene, i, Path(temp)) for i, scene in enumerate(story["scenes"])]
+            concat = Path(temp) / "concat.txt"
+            concat.write_text("\n".join(f"file '{p}'" for p in clips), encoding="utf-8")
+            output = self.output_dir / f"emergence_world_day_{target_day}.mp4"
+            subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat), "-c", "copy", str(output)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return output, artifact

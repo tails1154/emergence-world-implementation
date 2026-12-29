@@ -12,11 +12,11 @@ LANDMARK_NAMES=["Town Hall","Central Park","Central Plaza","Victory Arch","Polic
 
 @dataclass
 class AgentState:
-    name:str; role:str; drive:str; x:float; z:float; location:str; energy:float=100; knowledge:float=100; influence:float=50; credits:float=25; mood:str="curious"; alive:bool=True; memories:list=field(default_factory=list); soul:list=field(default_factory=list); diary:list=field(default_factory=list); todos:list=field(default_factory=list); relationships:dict=field(default_factory=dict); messages:list=field(default_factory=list); tool_count:int=0; last_action:str="idle"
+    name:str; role:str; drive:str; x:float; z:float; location:str; energy:float=100; hp:float=100; knowledge:float=100; influence:float=50; credits:float=25; mood:str="curious"; alive:bool=True; memories:list=field(default_factory=list); soul:list=field(default_factory=list); diary:list=field(default_factory=list); todos:list=field(default_factory=list); relationships:dict=field(default_factory=dict); messages:list=field(default_factory=list); tool_count:int=0; last_action:str="idle"; jailed_until_day:int=0
 
 class World:
     def __init__(self,db_path="world.db",seed=42,model_url="http://127.0.0.1:5933/v1",model=None,use_model=False):
-        self.db_path=db_path; self.seed=seed; self.rng=random.Random(seed); self.model_url=model_url.rstrip('/'); self.model=model; self.use_model=True; self.model_client=ModelClient(self.model_url,self.model); self.world_day=1; self.hour=8; self.weather={"condition":"clear","temperature_c":18}; self.agents={}; self.landmarks={}; self.proposals=[]; self.pitches=[]; self.billboard=[]; self.blogs=[]; self.events=[]; self.tool_log=[]; self.reasoning=[]; self.reasoning_archive=[]; self.responses=[]; self.live_response=""; self.live_reasoning=""; self.response_by_agent={}; self.reasoning_by_agent={}; self.turn_index=0; self.running=False; self.tick_seconds=3; self.workers=10; self.format_retries=3; self.listeners=[]; self.loop=None; self.stream_lock=threading.Lock(); self._memory_conn=sqlite3.connect(":memory:",check_same_thread=False) if db_path==":memory:" else None; self._init_db(); self._load_or_seed(); self.model=self.model_client.discover()
+        self.db_path=db_path; self.seed=seed; self.rng=random.Random(seed); self.model_url=model_url.rstrip('/'); self.model=model; self.use_model=True; self.model_client=ModelClient(self.model_url,self.model); self.world_day=1; self.hour=8; self.weather={"condition":"clear","temperature_c":18}; self.agents={}; self.landmarks={}; self.crimes=[]; self.help_calls=[]; self.police={"name":"Officer Rivera","location":"Police Station","x":0,"z":0,"range":38}; self.goal_days=None; self.proposals=[]; self.pitches=[]; self.billboard=[]; self.blogs=[]; self.events=[]; self.tool_log=[]; self.reasoning=[]; self.reasoning_archive=[]; self.responses=[]; self.live_response=""; self.live_reasoning=""; self.response_by_agent={}; self.reasoning_by_agent={}; self.turn_index=0; self.running=False; self.tick_seconds=3; self.workers=10; self.format_retries=-1; self.listeners=[]; self.loop=None; self.stream_lock=threading.Lock(); self._memory_conn=sqlite3.connect(":memory:",check_same_thread=False) if db_path==":memory:" else None; self._init_db(); self._load_or_seed(); self.police.update(self.landmarks.get("Police Station",{})); self.model=self.model_client.discover()
     def _db(self): return self._memory_conn or sqlite3.connect(self.db_path)
     def _init_db(self):
         with self._db() as d: d.execute("CREATE TABLE IF NOT EXISTS world_state (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL)")
@@ -28,8 +28,8 @@ class World:
         for i,name in enumerate(LANDMARK_NAMES): self.landmarks[name]={"name":name,"x":18+(i*37)%210,"z":18+(i*61)%210,"kind":"civic" if name in ("Town Hall","Police Station","Central Bank") else "place"}
         self.events.append({"day":1,"hour":8,"text":"The city wakes under the founding constitution.","kind":"system"}); self.save()
     def _from_dict(self,d):
-        self.world_day=d["world_day"]; self.hour=d["hour"]; self.weather=d["weather"]; self.landmarks=d["landmarks"]; self.proposals=d["proposals"]; self.pitches=d["pitches"]; self.billboard=d["billboard"]; self.blogs=d["blogs"]; self.events=d["events"]; self.tool_log=d.get("tool_log",[]); self.reasoning=d.get("reasoning",[]); self.reasoning_archive=d.get("reasoning_archive",self.reasoning[:]); self.responses=d.get("responses",[]); self.turn_index=d["turn_index"]; self.agents={k:AgentState(**v) for k,v in d["agents"].items()}
-    def _dict(self): return {"world_day":self.world_day,"hour":self.hour,"weather":self.weather,"landmarks":self.landmarks,"proposals":self.proposals,"pitches":self.pitches,"billboard":self.billboard,"blogs":self.blogs,"events":self.events[-250:],"tool_log":self.tool_log[-1000:],"reasoning":self.reasoning[-40:],"reasoning_archive":self.reasoning_archive[-5000:],"responses":self.responses[-500:],"turn_index":self.turn_index,"agents":{k:asdict(v) for k,v in self.agents.items()}}
+        self.world_day=d["world_day"]; self.hour=d["hour"]; self.weather=d["weather"]; self.landmarks=d["landmarks"]; self.crimes=d.get("crimes",[]); self.help_calls=d.get("help_calls",[]); self.police=d.get("police",{"name":"Officer Rivera","location":"Police Station","range":38}); self.proposals=d["proposals"]; self.pitches=d["pitches"]; self.billboard=d["billboard"]; self.blogs=d["blogs"]; self.events=d["events"]; self.tool_log=d.get("tool_log",[]); self.reasoning=d.get("reasoning",[]); self.reasoning_archive=d.get("reasoning_archive",self.reasoning[:]); self.responses=d.get("responses",[]); self.turn_index=d["turn_index"]; self.agents={k:AgentState(**dict(v, hp=v.get("hp",100), jailed_until_day=v.get("jailed_until_day",0))) for k,v in d["agents"].items()}
+    def _dict(self): return {"world_day":self.world_day,"hour":self.hour,"weather":self.weather,"landmarks":self.landmarks,"crimes":self.crimes[-500:],"help_calls":self.help_calls[-200:],"police":self.police,"proposals":self.proposals,"pitches":self.pitches,"billboard":self.billboard,"blogs":self.blogs,"events":self.events[-250:],"tool_log":self.tool_log[-1000:],"reasoning":self.reasoning[-40:],"reasoning_archive":self.reasoning_archive[-5000:],"responses":self.responses[-500:],"turn_index":self.turn_index,"agents":{k:asdict(v) for k,v in self.agents.items()}}
     def save(self):
         with self._db() as d: d.execute("INSERT OR REPLACE INTO world_state(id,payload) VALUES(1,?)",(json.dumps(self._dict()),))
     def _broadcast_now(self):
@@ -57,9 +57,10 @@ class World:
     def nearby(self,a):
         return [{"name":x.name,"location":x.location,"distance":round(((x.x-a.x)**2+(x.z-a.z)**2)**.5,1)} for x in self.agents.values() if x.name!=a.name and ((x.x-a.x)**2+(x.z-a.z)**2)**.5<=25]
     def snapshot(self):
-        return {"day":self.world_day,"hour":self.hour,"weather":self.weather,"model_mode":"local-llm","model":self.model,"agents":{k:asdict(v) for k,v in self.agents.items()},"landmarks":self.landmarks,"proposals":self.proposals[-20:],"pitches":self.pitches[-20:],"billboard":self.billboard[-30:],"blogs":self.blogs[-20:],"events":self.events[-40:],"tool_log":self.tool_log[-200:],"reasoning":self.reasoning[-30:],"reasoning_all":self.reasoning_archive[-5000:],"live_response":self.live_response,"live_reasoning":self.live_reasoning,"responses_all":self.responses[-500:],"running":self.running}
+        return {"day":self.world_day,"hour":self.hour,"phase":"day" if 6<=self.hour<20 else "night","weather":self.weather,"goal_days":self.goal_days,"model_mode":"local-llm","model":self.model,"agents":{k:asdict(v) for k,v in self.agents.items()},"landmarks":self.landmarks,"crimes":self.crimes[-200:],"help_calls":self.help_calls[-100:],"police":self.police,"proposals":self.proposals[-20:],"pitches":self.pitches[-20:],"billboard":self.billboard[-30:],"blogs":self.blogs[-20:],"events":self.events[-40:],"tool_log":self.tool_log[-200:],"reasoning":self.reasoning[-30:],"reasoning_all":self.reasoning_archive[-5000:],"live_response":self.live_response,"live_reasoning":self.live_reasoning,"responses_all":self.responses[-500:],"running":self.running}
     def visible_tools(self,agent):
-        tools=["go_to_place","go_home","list_agents","list_landmarks","get_nearby","say_to_agent","send_message","read_messages","add_to_longterm_memory","retrieve_specific_memories","add_to_soul","write_diary","add_todo","complete_todo","list_todo","add_to_calendar","check_calendar","show_emoticon","assign_relationship","idle","recharge_energy","read_constitution","list_proposals","list_credit_pitches","read_billboard","list_blogs"]
+        if agent.jailed_until_day>self.world_day: return ["idle","read_messages","check_calendar","call_for_help","talk_to_police"]
+        tools=["go_to_place","go_home","list_agents","list_landmarks","get_nearby","say_to_agent","send_message","whisper","read_messages","add_to_longterm_memory","retrieve_specific_memories","add_to_soul","write_diary","add_todo","complete_todo","list_todo","add_to_calendar","check_calendar","show_emoticon","assign_relationship","idle","recharge_energy","read_constitution","list_proposals","list_credit_pitches","read_billboard","list_blogs","commit_crime","call_for_help","talk_to_police"]
         lm=agent.location
         if lm=="Town Hall": tools += ["submit_townhall_proposal","vote_on_proposal","comment_on_proposal","update_proposal","submit_final_report"]
         if lm=="Victory Arch": tools += ["submit_grant_pitch","vote_for_pitch"]
@@ -71,6 +72,7 @@ class World:
     def execute(self,agent_name,tool,args):
         a=self.agents[agent_name]; a.tool_count+=1; a.last_action=tool
         if not a.alive: return {"ok":False,"error":"agent is no longer alive"}
+        if a.jailed_until_day>self.world_day and tool not in ("idle","read_messages","check_calendar","call_for_help","talk_to_police"): return {"ok":False,"error":f"{a.name} is held in custody until Day {a.jailed_until_day}"}
         try:
             if tool=="go_to_place":
                 lm=self.landmarks.get(args["place"]); 
@@ -84,7 +86,25 @@ class World:
                 target=args.get("target") or args.get("agent"); body=args.get("message",""); t=self.agents.get(target)
                 if not t: raise ValueError("agent not found")
                 t.messages.append({"from":a.name,"day":self.world_day,"text":body}); self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} sent a message to {t.name}: {body}","kind":"speech"}); return {"delivered":True}
+            if tool=="whisper":
+                target=args.get("target") or args.get("agent"); t=self.agents.get(target)
+                if not t: raise ValueError("agent not found")
+                t.messages.append({"from":"A wise voice","day":self.world_day,"text":args.get("message","")}); return {"delivered":True,"from":"A wise voice"}
             if tool=="read_messages": return a.messages[-30:]
+            if tool=="call_for_help":
+                call={"id":uuid.uuid4().hex[:8],"day":self.world_day,"hour":self.hour,"caller":a.name,"location":a.location,"reason":args.get("reason","assistance requested"),"status":"received"}; self.help_calls.append(call); self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} called for help from {a.location}.","kind":"emergency"}); return {"received":True,"call_id":call["id"]}
+            if tool=="commit_crime":
+                category=str(args.get("category",args.get("crime_type","theft"))).lower(); allowed={"steal","take","threaten","intimidate","attack","theft","assault"};
+                if category not in allowed: raise ValueError(f"unsupported crime category: {category}")
+                px,pz=self.police.get("x",0),self.police.get("z",0); distance=((a.x-px)**2+(a.z-pz)**2)**.5; detected=distance<=self.police.get("range",38)
+                target=self.agents.get(args.get("target")); damage=0
+                if category in ("attack","assault") and target and target.name!=a.name:
+                    damage=max(1,min(100,float(args.get("damage",self.rng.randint(20,55))))); target.hp=max(0,target.hp-damage)
+                    if target.hp<=0: target.alive=False; self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{target.name} died from injuries caused by {a.name}.","kind":"death"})
+                crime={"id":uuid.uuid4().hex[:8],"day":self.world_day,"hour":self.hour,"agent":a.name,"category":category,"description":args.get("description",category),"target":target.name if target else None,"damage":damage,"location":a.location,"coordinates":[a.x,a.z],"detected":detected,"status":"reported" if detected else "undetected"}; self.crimes.append(crime); self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} committed a {category} at {a.location}."+((" Officer Rivera witnessed the incident." if detected else " No officer was within response range.")),"kind":"crime"});
+                if detected: a.influence=max(0,a.influence-12)
+                return {"crime_id":crime["id"],"detected":detected,"police_range":self.police.get("range",38)}
+            if tool=="talk_to_police": return self.model_client.police_interview(a,self)
             if tool=="add_to_longterm_memory": a.memories.append({"day":self.world_day,"text":args["memory"]}); return {"saved":True}
             if tool=="retrieve_specific_memories": return [m for m in a.memories if args.get("query","").lower() in m["text"].lower()]
             if tool=="add_to_soul": a.soul.append(args["entry"]); return {"saved":True}
@@ -156,6 +176,7 @@ class World:
             if a.energy<=0: a.alive=False; self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} has died after prolonged energy depletion.","kind":"death"})
             self.responses.append({"day":self.world_day,"hour":self.hour,"agent":a.name,"response":self.response_by_agent.pop(a.name,""),"reasoning":self.reasoning_by_agent.pop(a.name,""),"tool":tool}); self.hour+=1
             if self.hour>=24: self.hour=0; self.world_day+=1; self.weather={"condition":self.rng.choice(["clear","cloudy","rain","wind"]),"temperature_c":round(self.rng.uniform(5,28),1)}
+            if self.goal_days is not None and self.world_day>self.goal_days: self.running=False; self.events.append({"day":self.world_day,"hour":self.hour,"text":f"Goal of {self.goal_days} completed days reached.","kind":"system"})
         self.live_response=""; self.live_reasoning=""; self.save(); self.broadcast()
     async def run(self):
         while True:
@@ -166,17 +187,36 @@ class ModelClient:
     def __init__(self,base,model=None): self.base=base.rstrip('/'); self.model=model
     def discover(self):
         r=requests.get(self.base+'/models',timeout=8); r.raise_for_status(); self.model=self.model or r.json().get('data',[{}])[0].get('id'); return self.model
+    def police_interview(self,agent,world):
+        cases=[c for c in world.crimes if c.get('agent')==agent.name]
+        messages=[{"role":"system","content":"You are Officer Rivera, a city police officer. Speak directly to the citizen in a professional tone. Assess the reported conduct from the case record. Usually detain a citizen for a detected violent or threatening offense, but consider their explanation. Return JSON only: {\"decision\":\"jail\" or \"release\",\"days\":number,\"message\":\"brief direct statement\"}."},{"role":"user","content":json.dumps({"citizen":agent.name,"case":cases[-5:],"day":world.world_day},default=str)}]
+        try:
+            text=self._chat_once(messages); start,end=text.find('{'),text.rfind('}'); data=json.loads(text[start:end+1]); decision=data.get('decision','jail'); days=max(1,min(5,int(data.get('days',2))))
+        except Exception:
+            decision='jail' if cases and cases[-1].get('detected') and cases[-1].get('category') in ('attack','assault','threaten','intimidate') else 'release'; days=2; data={"message":"The officer reviewed the case."}
+        if decision=='jail': agent.jailed_until_day=world.world_day+days; message=data.get('message','You are being held while this matter is investigated.');
+        if decision=='jail' and cases: cases[-1]["status"]="jailed"
+        else: message=data.get('message','You are released at this time.')
+        world.events.append({"day":world.world_day,"hour":world.hour,"text":f"Officer Rivera spoke with {agent.name}: {message}","kind":"police"}); return {"officer":"Officer Rivera","decision":decision,"message":message,"jailed_until_day":agent.jailed_until_day}
+    def _chat_once(self,messages):
+        r=requests.post(self.base+'/chat/completions',json={"model":self.model,"messages":messages,"temperature":.35},timeout=180); r.raise_for_status(); return r.json()['choices'][0]['message'].get('content','')
     def decide(self,agent,world):
         if not self.model: self.discover()
         available=world.visible_tools(agent)
-        context={"date":f"day {world.world_day}, {world.hour}:00","weather":world.weather,"agent":asdict(agent),"nearby":world.nearby(agent),"available_tools":available,"required_tool_call_schema":{"type":"object","required":["tool","arguments"],"properties":{"tool":{"type":"string","enum":available},"arguments":{"type":"object"}},"additionalProperties":False}}
+        context={"date":f"day {world.world_day}, {world.hour}:00","time_of_day":"day" if 6<=world.hour<20 else "night","weather":world.weather,"agent":asdict(agent),"nearby":world.nearby(agent),"available_tools":available,"required_tool_call_schema":{"type":"object","required":["tool","arguments"],"properties":{"tool":{"type":"string","enum":available},"arguments":{"type":"object"}},"additionalProperties":False}}
         system=f"You are {agent.name}, a citizen of Emergence World. You are a {agent.role}. Act according to your personality and goals. Output ONLY a short <think>...</think> block followed by one JSON object. Do not narrate future actions or say things like 'I will call', 'wait', or 'actually'. The required tool-call schema is exactly {{\"tool\": \"one listed tool\", \"arguments\": {{}}}}. Choose exactly one tool from this list: {json.dumps(available)}. Put all arguments inside arguments. No Markdown fences, prose, or extra JSON."
         messages=[{"role":"system","content":system},{"role":"user","content":json.dumps(context,default=str)}]
-        last_text=""
-        for attempt in range(world.format_retries+1):
-            if attempt: messages.append({"role":"user","content":f"Your previous output was invalid: {last_text[-1800:]!r}. Correct it now. Return only a brief <think>...</think> followed by valid JSON matching the required schema. Do not explain the correction."})
-            world.log_tool(agent.name,"request",error=f"attempt {attempt+1}")
-            print(f"[LLM] START agent={agent.name} attempt={attempt+1}/{world.format_retries+1} model={self.model} token_limit=server_default",flush=True); r=requests.post(self.base+'/chat/completions',json={"model":self.model,"messages":messages,"temperature":.7,"stream":True},stream=True,timeout=180); r.raise_for_status(); chunks=[]; reasoning=[]
+        last_text=""; attempt=0
+        while True:
+            attempt+=1
+            if attempt>1: messages.append({"role":"user","content":f"Your previous output was invalid: {last_text[-1800:]!r}. Correct it now. Return only a brief <think>...</think> followed by valid JSON matching the required schema. Do not explain the correction."})
+            world.log_tool(agent.name,"request",error=f"attempt {attempt}")
+            limit="infinite" if world.format_retries<0 else str(world.format_retries+1)
+            print(f"[LLM] START agent={agent.name} attempt={attempt}/{limit} model={self.model} token_limit=server_default",flush=True)
+            try: r=requests.post(self.base+'/chat/completions',json={"model":self.model,"messages":messages,"temperature":.7,"stream":True},stream=True,timeout=180); r.raise_for_status()
+            except requests.RequestException as exc:
+                world.log_tool(agent.name,"request_error",error=exc); time.sleep(min(30,2**min(attempt,4))); messages.append({"role":"user","content":f"The previous request failed with {type(exc).__name__}. Retry the same required tool call format."}); continue
+            chunks=[]; reasoning=[]
             for line in r.iter_lines(decode_unicode=True):
                 if not line or not line.startswith("data:"): continue
                 raw=line[5:].strip()
@@ -199,6 +239,5 @@ class ModelClient:
                 return (tool,args,thought or "The citizen selected this action based on current context.")
             except (ValueError,TypeError,json.JSONDecodeError) as exc:
                 world.log_tool(agent.name,"format_error",error=exc)
-                if attempt>=world.format_retries: raise ValueError(f"invalid tool call after {attempt+1} attempts: {exc}")
+                if world.format_retries>=0 and attempt>world.format_retries: raise ValueError(f"invalid tool call after {attempt} attempts: {exc}")
                 print(f"[LLM] CORRECT agent={agent.name} reason={exc}",flush=True)
-        raise ValueError("tool call retry limit exhausted")

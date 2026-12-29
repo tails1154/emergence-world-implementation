@@ -234,14 +234,25 @@ class World:
         if a.location!="Town Hall" and self.rng.random()<.3: return "go_to_place",{"place":"Town Hall"}
         return "write_diary",{"text":f"Observed day {self.world_day} as {a.role}."}
     def _run_agent_turn(self,a):
-        actions=[]; results=[]
+        actions=[]; results=[]; duplicate_attempts=0
         for _ in range(5):
             tool,args,why=self.model_client.decide(a,self,len(actions),results)
+            signature=(tool,json.dumps(args,sort_keys=True,separators=(',',':')))
+            if any((item.get("tool"),json.dumps(item.get("arguments",{}),sort_keys=True,separators=(',',':'))) == signature for item in actions):
+                duplicate_attempts+=1
+                message={"ok":False,"error":"That exact action already succeeded this turn. Choose a different useful tool; do not repeat it."}
+                self.log_tool(a.name,"duplicate_blocked",tool,args,result=message)
+                results.append({"tool":"system","arguments":{},"result":message})
+                if duplicate_attempts>=3:
+                    self.log_tool(a.name,"forced_end","end_turn",{},result={"ended":True,"reason":"repeated action selection"})
+                    return actions
+                continue
+            duplicate_attempts=0
             self.log_tool(a.name,"executing",tool,args)
             if tool=="end_turn":
                 result={"ended":True}; self.log_tool(a.name,"result",tool,args,result=result); return actions
             with self.state_lock: result=self.execute(a.name,tool,args)
-            self.log_tool(a.name,"result",tool,args,result=result); actions.append({"tool":tool,"arguments":args,"reasoning":why,"result":result}); results.append({"tool":tool,"result":result}); a.messages.append({"from":"tool","tool":tool,"day":self.world_day,"result":result})
+            self.log_tool(a.name,"result",tool,args,result=result); actions.append({"tool":tool,"arguments":args,"reasoning":why,"result":result}); results.append({"tool":tool,"arguments":args,"result":result}); a.messages.append({"from":"tool","tool":tool,"arguments":args,"day":self.world_day,"result":result})
             self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} used {tool}: {json.dumps(result)[:180]}","kind":"tool"})
             if a.energy<=0: a.alive=False; self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} has died after prolonged energy depletion.","kind":"death"}); return actions
         self.log_tool(a.name,"forced_end", "end_turn", {}, result={"ended":True,"reason":"five tool call limit"}); return actions
@@ -321,7 +332,7 @@ class ModelClient:
     def decide(self,agent,world,turn_tools_done=0,turn_results=None):
         if not self.model: self.discover()
         available=world.visible_tools(agent,turn_tools_done); schemas=world.tool_schemas(agent,turn_tools_done); context={"date":f"day {world.world_day}, {world.hour}:00","time_of_day":"day" if 6<=world.hour<20 else "night","time_elapsed_in_turn":turn_tools_done,"tools_completed":turn_tools_done,"tools_remaining_before_forced_end":max(0,5-turn_tools_done),"minimum_tools_before_end_turn":3,"maximum_tools_per_turn":5,"previous_tool_results":turn_results or [],"weather":world.weather,"agent":asdict(agent),"incoming_messages":agent.messages[-20:],"wise_voice_messages":[m for m in agent.messages[-20:] if m.get("from")=="A wise voice"],"public_blogs":world.blogs[-20:],"nearby":world.nearby(agent),"building_projects":world.building_projects[-20:],"custom_building_tools":world.custom_tools[-50:],"available_tools":available,"tool_argument_schemas":schemas,"required_tool_call_schema":{"type":"object","required":["tool","arguments"],"properties":{"tool":{"type":"string","enum":available},"arguments":{"type":"object"}},"additionalProperties":False}}
-        system=f"You are {agent.name}, a citizen of Emergence World. You are a {agent.role}. Act according to your personality and goals. Your energy and physical health are finite: reaching zero energy or HP ends your life. Long-term survival depends on more than movement: manage your energy, relationships, social standing, public expression, civic participation, useful work, and access to information as you judge appropriate. Blogs, diaries, messages, proposals, research, and public contributions can help maintain a meaningful presence, but decide for yourself when they are worthwhile. This is a multi-action work turn. You MUST execute at least 3 tools, using each returned result to inform the next action, before you may choose end_turn. You have at most 5 tool calls; after the fifth, your turn ends automatically. The request tells you exactly how many tools remain before forced end. Do not choose end_turn before 3 tools. Output ONLY a short <think>...</think> block followed by one JSON object. The JSON must be exactly {{\"tool\":\"one listed tool\",\"arguments\":{{...}}}}. Use the per-tool argument schemas supplied in the request exactly: {json.dumps(schemas)}. For example, write_blog requires arguments with both title and body; write_diary requires text; reply_to_wise_voice requires message. Never substitute content or entry for those required field names. Do not narrate future actions or say things like 'I will call', 'wait', or 'actually'. No Markdown fences, prose, or extra JSON."
+        system=f"You are {agent.name}, a citizen of Emergence World. You are a {agent.role}. Act according to your personality and goals. Your energy and physical health are finite: reaching zero energy or HP ends your life. Long-term survival depends on more than movement: manage your energy, relationships, social standing, public expression, civic participation, useful work, and access to information as you judge appropriate. Blogs, diaries, messages, proposals, research, and public contributions can help maintain a meaningful presence, but decide for yourself when they are worthwhile. This is a multi-action work turn. You MUST execute at least 3 tools, using each returned result to inform the next action, before you may choose end_turn. You have at most 5 tool calls; after the fifth, your turn ends automatically. The request tells you exactly how many tools remain before forced end. Do not choose end_turn before 3 tools. Review previous_tool_results before acting: each entry includes the exact tool and arguments already used. Never repeat an exact successful tool call or resend an already-delivered message; choose a different useful action based on its result. Output ONLY a short <think>...</think> block followed by one JSON object. The JSON must be exactly {{\"tool\":\"one listed tool\",\"arguments\":{{...}}}}. Use the per-tool argument schemas supplied in the request exactly: {json.dumps(schemas)}. For example, write_blog requires arguments with both title and body; write_diary requires text; reply_to_wise_voice requires message. Never substitute content or entry for those required field names. Do not narrate future actions or say things like 'I will call', 'wait', or 'actually'. No Markdown fences, prose, or extra JSON."
         messages=[{"role":"system","content":system},{"role":"user","content":json.dumps(context,default=str)}]
         last_text=""; last_schema={"type":"object","properties":{},"required":[]}; attempt=0
         while True:

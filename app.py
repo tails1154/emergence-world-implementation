@@ -71,7 +71,7 @@ async def main(args):
             db.execute("DELETE FROM world_state")
         print(f"[WORLD] reset checkpoint: {args.db}",flush=True)
     world=World(args.db,args.seed,args.model_url,args.model); world.loop=asyncio.get_running_loop(); world.tick_seconds=args.tick_seconds; world.workers=max(1,args.workers); world.format_retries=args.format_retries; world.goal_days=args.goal_days; world.running=args.autostart
-    video_builder=StoryVideoBuilder(args.model_url,world.model,args.video_output) if args.create_video is not None else None
+    video_builder=StoryVideoBuilder(args.model_url,world.model,args.video_output)
     video_done=False
     app=await create_app(world,video_builder); runner=web.AppRunner(app); await runner.setup(); site=web.TCPSite(runner,args.host,args.port); await site.start(); browser_host="127.0.0.1" if args.host in ("0.0.0.0","::") else args.host; print(f"[LLM REQUIRED] endpoint={args.model_url} model={world.model} workers={world.workers}",flush=True); print(f"Emergence World recreation: http://{browser_host}:{args.port} (bound to {args.host})",flush=True)
     task=asyncio.create_task(world.run())

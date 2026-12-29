@@ -447,31 +447,36 @@ class ModelClient:
             limit="infinite" if world.format_retries<0 else str(world.format_retries+1)
             token_limit=AGENT_MAX_OUTPUT_TOKENS
             print(f"[LLM] START agent={agent.name} attempt={attempt}/{limit} model={self.model} token_limit={token_limit}",flush=True)
-            try: r=requests.post(self.base+'/chat/completions',json={"model":self.model,"messages":messages,"temperature":.7,"max_tokens":token_limit,"stream":True},stream=True,timeout=None); r.raise_for_status()
+            try: r=requests.post(self.base+'/chat/completions',json={"model":self.model,"messages":messages,"temperature":.7,"max_tokens":token_limit,"stream":True,"stream_options":{"include_usage":True}},stream=True,timeout=None); r.raise_for_status()
             except requests.RequestException as exc:
                 response=getattr(exc,"response",None); body=(response.text if response is not None else "")
                 detail=f"{type(exc).__name__}: {exc}"
                 if response is not None: detail+=f" | server_body={body[:4000]}"
                 world.log_tool(agent.name,"request_error",error=detail); print(f"[LLM] HTTP ERROR agent={agent.name} attempt={attempt} {detail}",flush=True)
                 time.sleep(min(30,2**min(attempt,4))); messages.append({"role":"user","content":f"The previous request failed with {type(exc).__name__}. Retry the same required tool call format."}); continue
-            chunks=[]; reasoning=[]; finish_reason=None
+            chunks=[]; reasoning=[]; finish_reason=None; reported_tokens=None
             for line in r.iter_lines(decode_unicode=True):
                 if not line or not line.startswith("data:"): continue
                 raw=line[5:].strip()
                 if raw=="[DONE]": break
                 try: chunk=json.loads(raw)
                 except json.JSONDecodeError: continue
+                usage=chunk.get("usage") or {}; reported_tokens=usage.get("completion_tokens",reported_tokens)
                 choice=(chunk.get("choices") or [{}])[0]; delta=choice.get("delta") or {}; finish_reason=choice.get("finish_reason") or finish_reason; content=delta.get("content") or ""; why=delta.get("reasoning_content") or ""
                 if content: chunks.append(content); world.stream_model_text(agent.name,"response",content); print(content,end="",flush=True)
                 if why: reasoning.append(why); world.stream_model_text(agent.name,"reasoning",why); print(why,end="",flush=True)
             content_text="".join(chunks); reasoning_text="".join(reasoning)
             text=content_text or reasoning_text
             last_text=(f"<think>{reasoning_text}</think>\n{content_text}" if reasoning_text else text)
+            observed_tokens=int(reported_tokens) if reported_tokens is not None else max(1,(len(last_text.encode("utf-8"))+3)//4)
+            print(f"[LLM] TOKENS agent={agent.name} observed={observed_tokens} limit={token_limit} finish={finish_reason or 'unknown'}",flush=True)
             print(f"\n[LLM] END agent={agent.name} response={text[:500]!r}",flush=True)
             start=text.find('{'); end=text.rfind('}')
             try:
-                if finish_reason == "length":
-                    raise ValueError(f"the model ran out of output tokens before completing the tool call; accumulated reasoning/context: {last_text[-3000:]}")
+                if finish_reason == "length" or observed_tokens >= token_limit:
+                    raise ValueError(f"the model ran out of output tokens before completing the tool call ({observed_tokens}/{token_limit}); accumulated reasoning/context: {last_text[-3000:]}")
+                if observed_tokens > token_limit:
+                    raise ValueError(f"response exceeded the hard output token limit ({observed_tokens}/{token_limit})")
                 if start<0 or end<=start: raise ValueError("missing JSON tool call")
                 data=json.loads(text[start:end+1]); tool=data.get("tool"); args=data.get("arguments"); last_schema=schemas.get(tool,{"type":"object","properties":{},"required":[]})
                 if tool not in available: raise ValueError(f"unavailable tool: {tool}; available tool schemas: {json.dumps(schemas)}")

@@ -182,8 +182,10 @@ class World:
         self.live_response=""; self.live_reasoning=""; self.save(); self.broadcast()
     async def run(self):
         while True:
-            if self.running: await asyncio.to_thread(self.tick)
-            await asyncio.sleep(self.tick_seconds)
+            if self.running:
+                started=time.monotonic(); await asyncio.to_thread(self.tick); await asyncio.sleep(max(0,self.tick_seconds-(time.monotonic()-started)))
+            else:
+                await asyncio.sleep(.25)
 
 class ModelClient:
     def __init__(self,base,model=None): self.base=base.rstrip('/'); self.model=model

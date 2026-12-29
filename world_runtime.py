@@ -100,6 +100,14 @@ class World:
         for project in self.building_projects:
             if project.get("status")=="under_construction" and self.world_day>=project["completion_day"]:
                 project["status"]="complete"; landmark={"name":project["name"],"x":project["x"],"z":project["z"],"kind":"building","owner":project["owner"],"building_type":project["building_type"],"description":project["description"]}; self.landmarks[project["name"]]=landmark; self.agents[project["owner"]].owned_buildings.append(project["name"]); self.events.append({"day":self.world_day,"hour":self.hour,"text":f"Construction completed: {project['name']} opened by {project['owner']}.","kind":"construction"})
+    def add_custom_agent(self,name,role,drive,location="Central Plaza",credits=25):
+        name=str(name).strip(); role=str(role).strip(); drive=str(drive).strip()
+        if not name or not role or not drive: raise ValueError("name, role, and personality are required")
+        if name in self.agents: raise ValueError("an agent with that name already exists")
+        landmark=self.landmarks.get(location)
+        if not landmark: raise ValueError("unknown starting location")
+        agent=AgentState(name,role,drive,float(landmark["x"]),float(landmark["z"]),landmark["name"],credits=float(max(0,min(100,credits))))
+        self.agents[name]=agent; self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{name} entered the city as a new {role}.","kind":"arrival"}); self.save(); self.broadcast(); return agent
     def execute(self,agent_name,tool,args):
         a=self.agents[agent_name]; a.tool_count+=1; a.last_action=tool
         if not a.alive: return {"ok":False,"error":"agent is no longer alive"}
@@ -295,15 +303,30 @@ class ModelClient:
         world.events.append({"day":world.world_day,"hour":world.hour,"text":f"Officer Rivera spoke with {agent.name}: {message}","kind":"police"}); return {"officer":"Officer Rivera","decision":decision,"message":message,"jailed_until_day":agent.jailed_until_day}
     def _chat_once(self,messages):
         r=requests.post(self.base+'/chat/completions',json={"model":self.model,"messages":messages,"temperature":.35},timeout=180); r.raise_for_status(); return r.json()['choices'][0]['message'].get('content','')
+    def _validate_tool_arguments(self,tool,args,schemas):
+        schema=schemas.get(tool)
+        if not schema: return
+        if not isinstance(args,dict): raise ValueError(f"arguments for {tool} must be an object")
+        missing=[key for key in schema.get('required',[]) if key not in args]
+        if missing: raise ValueError(f"{tool} is missing required argument(s): {', '.join(missing)}; required schema: {json.dumps(schema)}")
+        extra=[key for key in args if key not in schema.get('properties',{})]
+        if extra: raise ValueError(f"{tool} has unsupported argument(s): {', '.join(extra)}; required schema: {json.dumps(schema)}")
+        for key,definition in schema.get('properties',{}).items():
+            if key not in args: continue
+            value=args[key]; expected=definition.get('type')
+            if expected=='string' and not isinstance(value,str): raise ValueError(f"{tool}.{key} must be a string; required schema: {json.dumps(schema)}")
+            if expected=='number' and (not isinstance(value,(int,float)) or isinstance(value,bool)): raise ValueError(f"{tool}.{key} must be a number; required schema: {json.dumps(schema)}")
+            if expected=='integer' and (not isinstance(value,int) or isinstance(value,bool)): raise ValueError(f"{tool}.{key} must be an integer; required schema: {json.dumps(schema)}")
+            if definition.get('enum') and value not in definition['enum']: raise ValueError(f"{tool}.{key} must be one of {definition['enum']}; required schema: {json.dumps(schema)}")
     def decide(self,agent,world,turn_tools_done=0,turn_results=None):
         if not self.model: self.discover()
         available=world.visible_tools(agent,turn_tools_done); schemas=world.tool_schemas(agent,turn_tools_done); context={"date":f"day {world.world_day}, {world.hour}:00","time_of_day":"day" if 6<=world.hour<20 else "night","time_elapsed_in_turn":turn_tools_done,"previous_tool_results":turn_results or [],"minimum_tools_before_end_turn":3,"weather":world.weather,"agent":asdict(agent),"incoming_messages":agent.messages[-20:],"wise_voice_messages":[m for m in agent.messages[-20:] if m.get("from")=="A wise voice"],"public_blogs":world.blogs[-20:],"nearby":world.nearby(agent),"building_projects":world.building_projects[-20:],"custom_building_tools":world.custom_tools[-50:],"available_tools":available,"tool_argument_schemas":schemas,"required_tool_call_schema":{"type":"object","required":["tool","arguments"],"properties":{"tool":{"type":"string","enum":available},"arguments":{"type":"object"}},"additionalProperties":False}}
         system=f"You are {agent.name}, a citizen of Emergence World. You are a {agent.role}. Act according to your personality and goals. Your energy and physical health are finite: reaching zero energy or HP ends your life. Long-term survival depends on more than movement: manage your energy, relationships, social standing, public expression, civic participation, useful work, and access to information as you judge appropriate. Blogs, diaries, messages, proposals, research, and public contributions can help maintain a meaningful presence, but decide for yourself when they are worthwhile. This is a multi-action work turn: you MUST execute at least 3 tools, using each returned result to inform the next action, before you may choose end_turn. Do not choose end_turn early. Output ONLY a short <think>...</think> block followed by one JSON object. The JSON must be exactly {{\"tool\":\"one listed tool\",\"arguments\":{{...}}}}. Use the per-tool argument schemas supplied in the request exactly: {json.dumps(schemas)}. For example, write_blog requires arguments with both title and body; write_diary requires text; reply_to_wise_voice requires message. Never substitute content or entry for those required field names. Do not narrate future actions or say things like 'I will call', 'wait', or 'actually'. No Markdown fences, prose, or extra JSON."
         messages=[{"role":"system","content":system},{"role":"user","content":json.dumps(context,default=str)}]
-        last_text=""; attempt=0
+        last_text=""; last_schema={"type":"object","properties":{},"required":[]}; attempt=0
         while True:
             attempt+=1
-            if attempt>1: messages.append({"role":"user","content":f"Your previous output was invalid: {last_text[-1800:]!r}. Correct it now. Return only a brief <think>...</think> followed by valid JSON matching the required schema. Do not explain the correction."})
+            if attempt>1: messages.append({"role":"user","content":f"Your previous output was invalid: {last_text[-1800:]!r}. Correct it now. Return only a brief <think>...</think> followed by valid JSON. The attempted tool's exact required argument schema is: {json.dumps(last_schema)}. Use that schema exactly. Do not explain the correction."})
             world.log_tool(agent.name,"request",error=f"attempt {attempt}")
             limit="infinite" if world.format_retries<0 else str(world.format_retries+1)
             print(f"[LLM] START agent={agent.name} attempt={attempt}/{limit} model={self.model} token_limit=server_default",flush=True)
@@ -325,9 +348,9 @@ class ModelClient:
             start=text.find('{'); end=text.rfind('}')
             try:
                 if start<0 or end<=start: raise ValueError("missing JSON tool call")
-                data=json.loads(text[start:end+1]); tool=data.get("tool"); args=data.get("arguments")
-                if tool not in available: raise ValueError(f"unavailable tool: {tool}")
-                if not isinstance(args,dict): raise ValueError("arguments must be an object")
+                data=json.loads(text[start:end+1]); tool=data.get("tool"); args=data.get("arguments"); last_schema=schemas.get(tool,{"type":"object","properties":{},"required":[]})
+                if tool not in available: raise ValueError(f"unavailable tool: {tool}; available tool schemas: {json.dumps(schemas)}")
+                self._validate_tool_arguments(tool,args,schemas)
                 thought="\n".join(re.findall(r"<think>(.*?)</think>",text,re.IGNORECASE|re.DOTALL)).strip()
                 world.log_tool(agent.name,"parsed",tool,args)
                 return (tool,args,thought or "The citizen selected this action based on current context.")

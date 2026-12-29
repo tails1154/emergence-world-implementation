@@ -100,12 +100,16 @@ class StoryVideoBuilder:
         )
         return video_path
 
-    def build(self, world, target_day: int):
+    def build(self, world, target_day: int, progress=None):
+        def emit(stage, percent, detail=""):
+            if progress: progress(stage, percent, detail)
         self.output_dir.mkdir(parents=True, exist_ok=True)
         agents = list(world.agents.values())
         events = [e for e in world.events if e.get("day", 0) <= target_day]
+        emit("reflecting", 0, f"0/{len(agents)} citizens reflected")
+        completed = [0]
         def reflect(agent):
-            return agent.name, self._reflection(
+            result = agent.name, self._reflection(
                 agent.name,
                 {"name": agent.name, "role": agent.role, "memories": agent.memories, "diary": agent.diary, "todos": agent.todos, "location": agent.location, "energy": agent.energy},
                 [r for r in world.responses if r.get("agent") == agent.name and r.get("day", 0) <= target_day],
@@ -113,16 +117,26 @@ class StoryVideoBuilder:
                 events,
                 target_day,
             )
+            completed[0] += 1
+            emit("reflecting", int(completed[0] / max(1, len(agents)) * 55), f"{completed[0]}/{len(agents)} citizens reflected ({agent.name})")
+            return result
         with ThreadPoolExecutor(max_workers=min(4, len(agents))) as pool:
             reflections = dict(pool.map(reflect, agents))
         self.crime_context = getattr(world, "crimes", []) + getattr(world, "help_calls", [])
+        emit("narrating", 62, "weaving all citizen perspectives")
         story = self._narration(reflections, events, target_day)
         artifact = self.output_dir / f"emergence_world_day_{target_day}.json"
         artifact.write_text(json.dumps({"target_day": target_day, "reflections": reflections, "story": story}, indent=2), encoding="utf-8")
         with tempfile.TemporaryDirectory(prefix="emergence-video-") as temp:
-            clips = [self._render_scene(scene, i, Path(temp)) for i, scene in enumerate(story["scenes"])]
+            clips = []
+            total = max(1, len(story["scenes"]))
+            for i, scene in enumerate(story["scenes"]):
+                clips.append(self._render_scene(scene, i, Path(temp)))
+                emit("rendering", 65 + int((i + 1) / total * 30), f"rendered scene {i + 1}/{total}")
             concat = Path(temp) / "concat.txt"
             concat.write_text("\n".join(f"file '{p}'" for p in clips), encoding="utf-8")
             output = self.output_dir / f"emergence_world_day_{target_day}.mp4"
+            emit("encoding", 97, "joining narrated scenes")
             subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat), "-c", "copy", str(output)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        emit("complete", 100, output.name)
         return output, artifact

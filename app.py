@@ -18,7 +18,7 @@ def parse_clock(value):
 
 INDEX=(ROOT/"web"/"index.html").read_text()
 INDEX=INDEX.replace(".reasoning{height:245px", ".reasoning-all{height:360px}.reasoning{height:245px")
-INDEX=INDEX.replace('<button onclick="post(\'/api/pause\')">PAUSE</button>', '<button onclick="post(\'/api/pause\')">PAUSE</button> <button id="createVideo" onclick="createVideo()">CREATE VIDEO</button>')
+INDEX=INDEX.replace('<button onclick="post(\'/api/pause\')">PAUSE</button>', '<button onclick="post(\'/api/pause\')">PAUSE</button> <button id="createVideo" onclick="createVideo()">CREATE VIDEO</button> <span id="videoProgress" class="muted">video idle</span>')
 INDEX=INDEX.replace('<section class="panel"><h2>TOWN HALL GOVERNANCE</h2>', '<section class="panel wide"><h2>LIVE MODEL RESPONSE STREAM</h2><div class="content reasoning reasoning-all" id="liveResponse">Waiting for the next llama-server response...</div></section><section class="panel wide"><h2>TOOL CALL LOG</h2><div class="content feed reasoning-all" id="toolLog">No tool calls yet.</div></section><section class="panel wide"><h2>ALL MODEL RESPONSES</h2><div class="content reasoning reasoning-all" id="responseAll">No model responses received yet.</div></section><section class="panel wide"><h2>ALL MODEL REASONING</h2><div class="content reasoning reasoning-all" id="reasoningAll">No model reasoning received yet.</div></section><section class="panel"><h2>TOWN HALL GOVERNANCE</h2>')
 INDEX=INDEX.replace('<section class="panel wide"><h2>ALL MODEL RESPONSES</h2>', '<section class="panel wide"><h2>CRIMES / POLICE / CUSTODY</h2><div class="content feed reasoning-all" id="crimeLog">No crimes reported.</div></section><section class="panel wide"><h2>ALL MODEL RESPONSES</h2>')
 INDEX=INDEX.replace('<section class="panel"><h2>TOWN HALL GOVERNANCE</h2>', '<section class="panel wide"><h2>WHISPER TO A CITIZEN</h2><div class="content"><select id="whisperTarget"></select> <input id="whisperText" placeholder="Speak as A wise voice" style="min-width:320px;background:#101b2b;color:#e7f0fa;border:1px solid #3b7794;padding:8px"> <button onclick="sendWhisper()">WHISPER</button></div></section><section class="panel"><h2>TOWN HALL GOVERNANCE</h2>')
@@ -28,16 +28,18 @@ INDEX=INDEX.replace("</body>", r'''<script>
 async function sendWhisper(){const target=document.getElementById('whisperTarget').value;const message=document.getElementById('whisperText').value.trim();if(!target||!message)return;const response=await fetch('/api/whisper',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({target,message})});if(response.ok)document.getElementById('whisperText').value='';else alert(await response.text())}
 </script></body>''')
 INDEX=INDEX.replace("</body>", r'''<script>
-async function createVideo(){const button=document.getElementById('createVideo');if(!button)return;button.disabled=true;button.textContent='CREATING VIDEO…';try{const response=await fetch('/api/create-video',{method:'POST'});if(!response.ok)throw new Error(await response.text());const blob=await response.blob();const url=URL.createObjectURL(blob);const link=document.createElement('a');link.href=url;link.download='emergence-world-story.mp4';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);button.textContent='VIDEO DOWNLOADED'}catch(error){button.disabled=false;button.textContent='CREATE VIDEO';alert('Video creation failed: '+error)}}
+async function createVideo(){const button=document.getElementById('createVideo'),status=document.getElementById('videoProgress');if(!button)return;button.disabled=true;button.textContent='CREATING VIDEO…';status.textContent='starting…';let finished=false;const poll=setInterval(async()=>{try{const s=await fetch('/api/video-status').then(r=>r.json());status.textContent=`${s.stage||'working'} ${s.percent||0}% — ${s.detail||''}`;if(s.state==='error')status.textContent='error: '+s.detail}catch(e){}},700);try{const response=await fetch('/api/create-video',{method:'POST'});if(!response.ok)throw new Error(await response.text());const blob=await response.blob();const url=URL.createObjectURL(blob);const link=document.createElement('a');link.href=url;link.download='emergence-world-story.mp4';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);finished=true;button.textContent='VIDEO DOWNLOADED';status.textContent='complete 100% — downloaded'}catch(error){button.disabled=false;button.textContent='CREATE VIDEO';status.textContent='error: '+error;alert('Video creation failed: '+error)}finally{clearInterval(poll);if(!finished)button.disabled=false}}
 </script></body>''')
 
 async def create_app(world, video_builder=None):
     app=web.Application()
     video_lock=asyncio.Lock()
+    video_status={"state":"idle","stage":"idle","percent":0,"detail":"ready"}
     async def index(request): return web.Response(text=INDEX,content_type="text/html")
     async def state(request): return web.json_response(world.snapshot())
     async def start(request): world.running=True; return web.json_response({"running":True})
     async def pause(request): world.running=False; return web.json_response({"running":False})
+    async def video_state(request): return web.json_response(video_status)
     async def whisper(request):
         data=await request.json(); target=world.agents.get(data.get("target")); message=str(data.get("message","")).strip()
         if not target or not target.alive: return web.json_response({"error":"living target required"},status=400)
@@ -47,9 +49,13 @@ async def create_app(world, video_builder=None):
         if video_builder is None: return web.json_response({"error":"video rendering is unavailable"},status=503)
         if video_lock.locked(): return web.json_response({"error":"a video is already being created"},status=409)
         async with video_lock:
-            target=world.world_day; world.running=False
+            target=world.world_day; world.running=False; video_status.update({"state":"running","stage":"starting","percent":0,"detail":f"preparing Day {target}"})
             print(f"[VIDEO] browser requested narrated story for Day {target}",flush=True)
-            video_path,context_path=await asyncio.to_thread(video_builder.build,world,target)
+            def progress(stage,percent,detail): video_status.update({"state":"running","stage":stage,"percent":percent,"detail":detail})
+            try: video_path,context_path=await asyncio.to_thread(video_builder.build,world,target,progress)
+            except Exception as exc:
+                video_status.update({"state":"error","stage":"error","percent":0,"detail":f"{type(exc).__name__}: {exc}"}); raise
+            video_status.update({"state":"complete","stage":"complete","percent":100,"detail":"video ready"})
             world.events.append({"day":world.world_day,"hour":world.hour,"text":f"Narrated story created: {video_path}","kind":"system"}); world.save(); world.broadcast()
             return web.FileResponse(video_path,headers={"Content-Disposition":f'attachment; filename="{video_path.name}"'})
     async def ws(request):
@@ -62,7 +68,7 @@ async def create_app(world, video_builder=None):
             if q in world.listeners: world.listeners.remove(q)
             await socket.close()
         return socket
-    app.router.add_get('/',index); app.router.add_get('/api/state',state); app.router.add_post('/api/start',start); app.router.add_post('/api/pause',pause); app.router.add_post('/api/whisper',whisper); app.router.add_post('/api/create-video',create_video); app.router.add_get('/ws',ws)
+    app.router.add_get('/',index); app.router.add_get('/api/state',state); app.router.add_get('/api/video-status',video_state); app.router.add_post('/api/start',start); app.router.add_post('/api/pause',pause); app.router.add_post('/api/whisper',whisper); app.router.add_post('/api/create-video',create_video); app.router.add_get('/ws',ws)
     return app
 
 async def main(args):

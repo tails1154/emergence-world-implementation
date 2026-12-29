@@ -41,7 +41,9 @@ class World:
         try:
             running=asyncio.get_running_loop()
         except RuntimeError: running=None
-        if self.loop and running is not self.loop: self.loop.call_soon_threadsafe(self._broadcast_now)
+        if self.loop and not self.loop.is_closed() and running is not self.loop:
+            try: self.loop.call_soon_threadsafe(self._broadcast_now)
+            except RuntimeError: pass
         else: self._broadcast_now()
     def stream_model_text(self,agent,kind,text):
         with self.stream_lock:
@@ -79,6 +81,10 @@ class World:
         a=self.agents[agent_name]; a.tool_count+=1; a.last_action=tool
         if not a.alive: return {"ok":False,"error":"agent is no longer alive"}
         if a.jailed_until_day>self.world_day and tool not in ("idle","read_messages","check_calendar","call_for_help","talk_to_police"): return {"ok":False,"error":f"{a.name} is held in custody until Day {a.jailed_until_day}"}
+        args=dict(args or {})
+        if tool=="write_blog" and "body" not in args: args["body"]=args.get("content",args.get("text",""))
+        if tool=="write_diary" and "text" not in args: args["text"]=args.get("entry",args.get("content",""))
+        if tool=="reply_to_wise_voice" and "message" not in args: args["message"]=args.get("text",args.get("content",""))
         try:
             if tool=="go_to_place":
                 lm=self.landmarks.get(args["place"]); 

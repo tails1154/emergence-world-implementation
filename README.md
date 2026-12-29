@@ -322,6 +322,24 @@ If you reference Emergence World — including the released datasets in this rep
 
 ---
 
+## MCP access
+
+The dashboard also exposes an authenticated MCP endpoint for Claude and other MCP clients. The token is part of the URL so clients that cannot send custom authentication headers can still connect.
+
+Start the world with a stable token:
+
+```bash
+python app.py --host 0.0.0.0 --port 6230 --mcp-token choose-a-long-random-token
+```
+
+Use this MCP URL in the client:
+
+```text
+http://YOUR_HOST:6230/mcp/choose-a-long-random-token
+```
+
+The server provides `world_statistics`, `list_agents`, and `add_agent`. The token is checked for both the SSE discovery request and JSON-RPC tool calls. For an internet-facing Claude connection, put the endpoint behind HTTPS and keep the path token private.
+
 ## Links
 
 - **Website**: [world.emergence.ai](https://world.emergence.ai)

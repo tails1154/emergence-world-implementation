@@ -1,4 +1,4 @@
-import argparse, asyncio, json, re, sqlite3
+import argparse, asyncio, json, os, re, secrets, sqlite3
 from datetime import datetime
 from pathlib import Path
 from aiohttp import web
@@ -46,7 +46,7 @@ INDEX=INDEX.replace("</body>", r'''<script>
 async function createVideo(){const button=document.getElementById('createVideo'),status=document.getElementById('videoProgress');if(!button)return;button.disabled=true;button.textContent='CREATING VIDEO…';status.textContent='starting…';let finished=false;const poll=setInterval(async()=>{try{const s=await fetch('/api/video-status').then(r=>r.json());status.textContent=`${s.stage||'working'} ${s.percent||0}% — ${s.detail||''}`;document.getElementById('videoReflections').innerHTML=Object.entries(s.reflections||{}).map(([agent,text])=>`<div class=\"event\"><span class=\"tag\">${esc(agent)}</span><br>${esc(text)}</div>`).join('')||'Waiting for citizen reflections…';if(s.state==='error')status.textContent='error: '+s.detail}catch(e){}},700);try{const response=await fetch('/api/create-video',{method:'POST'});if(!response.ok)throw new Error(await response.text());window.location.href='/api/video-download';finished=true;button.textContent='VIDEO DOWNLOADED';status.textContent='complete 100% — download started'}catch(error){button.disabled=false;button.textContent='CREATE VIDEO';status.textContent='error: '+error;alert('Video creation failed: '+error)}finally{clearInterval(poll);if(!finished)button.disabled=false}}
 </script></body>''')
 
-async def create_app(world, video_builder=None):
+async def create_app(world, video_builder=None, mcp_token=None):
     app=web.Application()
     video_lock=asyncio.Lock()
     video_status={"state":"idle","stage":"idle","percent":0,"detail":"ready","reflections":{}}
@@ -61,6 +61,40 @@ async def create_app(world, video_builder=None):
         try:
             data=await request.json(); world.running=False; record=world.trigger_disaster(data.get("kind"),forced=True); return web.json_response({"running":False,"disaster":record})
         except (ValueError,TypeError) as exc: return web.json_response({"error":str(exc)},status=400)
+    async def mcp(request):
+        if not mcp_token or not secrets.compare_digest(request.match_info.get("token", ""),mcp_token): return web.json_response({"error":"not found"},status=404)
+        if request.method=="GET":
+            stream=web.StreamResponse(status=200,headers={"Content-Type":"text/event-stream","Cache-Control":"no-cache","Connection":"keep-alive"}); await stream.prepare(request); await stream.write(f"event: endpoint\ndata: /mcp/{mcp_token}\n\n".encode()); return stream
+        if request.method!="POST": return web.json_response({"error":"MCP endpoint requires POST"},status=405)
+        try: message=await request.json()
+        except (json.JSONDecodeError,ValueError): return web.json_response({"jsonrpc":"2.0","id":None,"error":{"code":-32700,"message":"Parse error"}},status=400)
+        request_id=message.get("id"); method=message.get("method"); params=message.get("params") or {}
+        def reply(result): return web.json_response({"jsonrpc":"2.0","id":request_id,"result":result})
+        def error(code,text): return web.json_response({"jsonrpc":"2.0","id":request_id,"error":{"code":code,"message":text}},status=400)
+        if method=="initialize":
+            return reply({"protocolVersion":params.get("protocolVersion","2024-11-05"),"capabilities":{"tools":{"listChanged":False}},"serverInfo":{"name":"emergence-world","version":"1.0"}})
+        if method=="notifications/initialized": return web.Response(status=202)
+        if method=="ping": return reply({})
+        if method=="tools/list":
+            return reply({"tools":[
+                {"name":"world_statistics","description":"Read current Emergence World operational statistics and recent events.","inputSchema":{"type":"object","properties":{"include_recent_events":{"type":"boolean"}},"additionalProperties":False}},
+                {"name":"list_agents","description":"List citizens currently present and their public status.","inputSchema":{"type":"object","properties":{},"additionalProperties":False}},
+                {"name":"add_agent","description":"Add a new citizen to the city with a name, role, personality, and starting location.","inputSchema":{"type":"object","required":["name","role","personality"],"properties":{"name":{"type":"string"},"role":{"type":"string"},"personality":{"type":"string"},"location":{"type":"string"},"credits":{"type":"number"}},"additionalProperties":False}}
+            ]})
+        if method!="tools/call": return error(-32601,f"method not found: {method}")
+        name=params.get("name"); arguments=params.get("arguments") or {}
+        try:
+            if name=="world_statistics":
+                snapshot=world.snapshot(); agents=list(snapshot["agents"].values()); value={"day":snapshot["day"],"hour":snapshot["hour"],"phase":snapshot["phase"],"weather":snapshot["weather"],"running":snapshot["running"],"population":{"total":len(agents),"living":sum(a["alive"] for a in agents),"dead":sum(not a["alive"] for a in agents)},"activity":{"tool_calls":len(snapshot["tool_log"]),"events":len(snapshot["events"]),"blogs":len(snapshot["blogs"]),"disasters":len(snapshot.get("disasters",[]))},"recent_disasters":snapshot.get("disasters",[])[-10:]}
+                if arguments.get("include_recent_events",False): value["recent_events"]=snapshot["events"][-20:]
+            elif name=="list_agents":
+                value=[{"name":a.name,"role":a.role,"personality":a.drive,"location":a.location,"alive":a.alive,"energy":a.energy,"hp":a.hp,"influence":a.influence,"credits":a.credits} for a in world.agents.values()]
+            elif name=="add_agent":
+                with world.state_lock: agent=world.add_custom_agent(arguments.get("name",""),arguments.get("role",""),arguments.get("personality",arguments.get("drive","")),arguments.get("location","Central Plaza"),arguments.get("credits",25))
+                value={"added":True,"agent":{"name":agent.name,"role":agent.role,"personality":agent.drive,"location":agent.location,"credits":agent.credits}}
+            else: return error(-32602,f"unknown tool: {name}")
+            return reply({"content":[{"type":"text","text":json.dumps(value,default=str)}],"structuredContent":value})
+        except (ValueError,TypeError) as exc: return reply({"content":[{"type":"text","text":str(exc)}],"isError":True})
     async def video_state(request): return web.json_response(video_status)
     async def whisper(request):
         data=await request.json(); target=world.agents.get(data.get("target")); message=str(data.get("message","")).strip()
@@ -101,7 +135,7 @@ async def create_app(world, video_builder=None):
             if q in world.listeners: world.listeners.remove(q)
             await socket.close()
         return socket
-    app.router.add_get('/',index); app.router.add_get('/favicon.ico',favicon); app.router.add_get('/api/state',state); app.router.add_get('/api/video-status',video_state); app.router.add_get('/api/video-download',video_download); app.router.add_post('/api/start',start); app.router.add_post('/api/pause',pause); app.router.add_post('/api/disaster',disaster); app.router.add_post('/api/whisper',whisper); app.router.add_post('/api/add-agent',add_agent); app.router.add_post('/api/create-video',create_video); app.router.add_get('/ws',ws)
+    app.router.add_get('/',index); app.router.add_get('/favicon.ico',favicon); app.router.add_get('/api/state',state); app.router.add_get('/api/video-status',video_state); app.router.add_get('/api/video-download',video_download); app.router.add_post('/api/start',start); app.router.add_post('/api/pause',pause); app.router.add_post('/api/disaster',disaster); app.router.add_post('/api/whisper',whisper); app.router.add_post('/api/add-agent',add_agent); app.router.add_post('/api/create-video',create_video); app.router.add_get('/mcp/{token}',mcp); app.router.add_post('/mcp/{token}',mcp); app.router.add_get('/ws',ws)
     return app
 
 async def main(args):
@@ -114,7 +148,8 @@ async def main(args):
     video_builder=StoryVideoBuilder(args.model_url,world.model,args.video_output)
     video_done=False
     real_video_minute=parse_clock(args.create_video_at_real_world_time) if args.create_video_at_real_world_time else None
-    app=await create_app(world,video_builder); runner=web.AppRunner(app); await runner.setup(); site=web.TCPSite(runner,args.host,args.port); await site.start(); browser_host="127.0.0.1" if args.host in ("0.0.0.0","::") else args.host; print(f"[LLM REQUIRED] endpoint={args.model_url} model={world.model} workers={world.workers}",flush=True); print(f"Emergence World recreation: http://{browser_host}:{args.port} (bound to {args.host})",flush=True)
+    mcp_token=args.mcp_token or os.environ.get("EMERGENCE_MCP_TOKEN") or secrets.token_urlsafe(24)
+    app=await create_app(world,video_builder,mcp_token); runner=web.AppRunner(app); await runner.setup(); site=web.TCPSite(runner,args.host,args.port); await site.start(); browser_host="127.0.0.1" if args.host in ("0.0.0.0","::") else args.host; print(f"[LLM REQUIRED] endpoint={args.model_url} model={world.model} workers={world.workers}",flush=True); print(f"Emergence World recreation: http://{browser_host}:{args.port} (bound to {args.host})",flush=True); print(f"MCP endpoint: http://{browser_host}:{args.port}/mcp/{mcp_token}",flush=True)
     task=asyncio.create_task(world.run())
     try:
         while True:
@@ -133,4 +168,4 @@ async def main(args):
     finally: world.running=False; task.cancel(); await runner.cleanup()
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser(); p.add_argument('--host',default='0.0.0.0'); p.add_argument('--port',type=int,default=6230); p.add_argument('--db',default='world.db'); p.add_argument('--seed',type=int,default=42); p.add_argument('--tick-seconds',type=float,default=3,help='legacy alias for simulated-hour interval'); p.add_argument('--game-hour-seconds',type=float,help='real seconds per in-world hour; use 60 for one real minute per game hour'); p.add_argument('--workers',type=int,default=10,help='concurrent citizen model requests per world tick'); p.add_argument('--format-retries',type=int,default=-1,help='correction attempts; -1 retries indefinitely'); p.add_argument('--goal-days',type=int,help='stop after this many completed days; without it, run until no citizens remain'); p.add_argument('--create-video',type=int,metavar='DAY',help='after completing this day, create a narrated MP4 from citizen reflections'); p.add_argument('--create-video-at-real-world-time',metavar='HHMMA',help='create a narrated MP4 at local wall-clock time, e.g. 1030A or 645P'); p.add_argument('--video-output',default='artifacts',help='directory for narrated video and context JSON'); p.add_argument('--model-url',default='http://127.0.0.1:5933/v1'); p.add_argument('--model'); p.add_argument('--reset',action='store_true',help='reset this recreation to a fresh Day 1 checkpoint'); p.add_argument('--autostart',action='store_true'); a=p.parse_args(); asyncio.run(main(a))
+    p=argparse.ArgumentParser(); p.add_argument('--host',default='0.0.0.0'); p.add_argument('--port',type=int,default=6230); p.add_argument('--db',default='world.db'); p.add_argument('--seed',type=int,default=42); p.add_argument('--tick-seconds',type=float,default=3,help='legacy alias for simulated-hour interval'); p.add_argument('--game-hour-seconds',type=float,help='real seconds per in-world hour; use 60 for one real minute per game hour'); p.add_argument('--workers',type=int,default=10,help='concurrent citizen model requests per world tick'); p.add_argument('--format-retries',type=int,default=-1,help='correction attempts; -1 retries indefinitely'); p.add_argument('--goal-days',type=int,help='stop after this many completed days; without it, run until no citizens remain'); p.add_argument('--create-video',type=int,metavar='DAY',help='after completing this day, create a narrated MP4 from citizen reflections'); p.add_argument('--create-video-at-real-world-time',metavar='HHMMA',help='create a narrated MP4 at local wall-clock time, e.g. 1030A or 645P'); p.add_argument('--video-output',default='artifacts',help='directory for narrated video and context JSON'); p.add_argument('--model-url',default='http://127.0.0.1:5933/v1'); p.add_argument('--model'); p.add_argument('--mcp-token',help='token used in the path-based MCP URL; otherwise a random token is generated'); p.add_argument('--reset',action='store_true',help='reset this recreation to a fresh Day 1 checkpoint'); p.add_argument('--autostart',action='store_true'); a=p.parse_args(); asyncio.run(main(a))

@@ -188,16 +188,31 @@ class World:
                 await asyncio.sleep(.25)
 
 class ModelClient:
-    def __init__(self,base,model=None): self.base=base.rstrip('/'); self.model=model
+    def __init__(self,base,model=None): self.base=base.rstrip('/'); self.model=model; self.retries=-1
     def discover(self):
-        r=requests.get(self.base+'/models',timeout=8); r.raise_for_status(); self.model=self.model or r.json().get('data',[{}])[0].get('id'); return self.model
+        attempt=0
+        while True:
+            attempt+=1
+            try:
+                r=requests.get(self.base+'/models',timeout=8); r.raise_for_status(); self.model=self.model or r.json().get('data',[{}])[0].get('id'); return self.model
+            except (requests.RequestException,KeyError,IndexError,TypeError,ValueError):
+                if self.retries>=0 and attempt>self.retries: raise
+                time.sleep(min(30,2**min(attempt,4)))
     def police_interview(self,agent,world):
         cases=[c for c in world.crimes if c.get('agent')==agent.name]
         messages=[{"role":"system","content":"You are Officer Rivera, a city police officer. Speak directly to the citizen in a professional tone. Assess the reported conduct from the case record. Usually detain a citizen for a detected violent or threatening offense, but consider their explanation. Return JSON only: {\"decision\":\"jail\" or \"release\",\"days\":number,\"message\":\"brief direct statement\"}."},{"role":"user","content":json.dumps({"citizen":agent.name,"case":cases[-5:],"day":world.world_day},default=str)}]
-        try:
-            text=self._chat_once(messages); start,end=text.find('{'),text.rfind('}'); data=json.loads(text[start:end+1]); decision=data.get('decision','jail'); days=max(1,min(5,int(data.get('days',2))))
-        except Exception:
-            decision='jail' if cases and cases[-1].get('detected') and cases[-1].get('category') in ('attack','assault','threaten','intimidate') else 'release'; days=2; data={"message":"The officer reviewed the case."}
+        attempt=0
+        while True:
+            attempt+=1
+            try:
+                text=self._chat_once(messages); start,end=text.find('{'),text.rfind('}');
+                if start<0 or end<=start: raise ValueError('police returned no JSON')
+                data=json.loads(text[start:end+1]); decision=data.get('decision');
+                if decision not in ('jail','release'): raise ValueError('police decision must be jail or release')
+                days=max(1,min(5,int(data.get('days',2)))); break
+            except (ValueError,TypeError,json.JSONDecodeError,requests.RequestException) as exc:
+                if self.retries>=0 and attempt>self.retries: raise
+                time.sleep(min(30,2**min(attempt,4))); messages.append({'role':'user','content':f'Your previous police response was invalid: {exc}. Return only the required JSON.'})
         if decision=='jail': agent.jailed_until_day=world.world_day+days; message=data.get('message','You are being held while this matter is investigated.');
         if decision=='jail' and cases: cases[-1]["status"]="jailed"
         else: message=data.get('message','You are released at this time.')

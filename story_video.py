@@ -4,6 +4,7 @@ import json
 import re
 import subprocess
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -13,19 +14,23 @@ import requests
 class StoryVideoBuilder:
     """Turn accumulated citizen context into a narrated, local MP4 artifact."""
 
-    def __init__(self, model_url: str, model: str, output_dir: str = "artifacts"):
+    def __init__(self, model_url: str, model: str, output_dir: str = "artifacts", retries: int = -1):
         self.base = model_url.rstrip("/")
         self.model = model
         self.output_dir = Path(output_dir)
+        self.retries = retries
 
     def _chat(self, messages, temperature=0.55):
-        response = requests.post(
-            self.base + "/chat/completions",
-            json={"model": self.model, "messages": messages, "temperature": temperature},
-            timeout=300,
-        )
-        response.raise_for_status()
-        return response.json()["choices"][0]["message"].get("content", "")
+        attempt=0
+        while True:
+            attempt+=1
+            try:
+                response = requests.post(self.base + "/chat/completions", json={"model": self.model, "messages": messages, "temperature": temperature}, timeout=300)
+                response.raise_for_status()
+                return response.json()["choices"][0]["message"].get("content", "")
+            except (requests.RequestException, KeyError, IndexError, TypeError, ValueError) as exc:
+                if self.retries >= 0 and attempt > self.retries: raise
+                time.sleep(min(30, 2 ** min(attempt, 4)))
 
     def _reflection(self, name, agent, responses, tool_log, events, target_day):
         context = {
@@ -69,16 +74,18 @@ class StoryVideoBuilder:
             },
             {"role": "user", "content": json.dumps(prompt, default=str)},
         ]
-        text = self._chat(messages, temperature=0.7)
-        start, end = text.find("{"), text.rfind("}")
-        if start >= 0 and end > start:
+        attempt=0
+        while True:
+            attempt+=1; text = self._chat(messages, temperature=0.7)
+            start, end = text.find("{"), text.rfind("}")
             try:
+                if start<0 or end<=start: raise ValueError("narrator returned no JSON")
                 data = json.loads(text[start : end + 1])
-                if data.get("scenes"):
-                    return data
-            except json.JSONDecodeError:
-                pass
-        return {"title": f"Emergence World: Days 1-{target_day}", "scenes": [{"heading": "The Record", "narration": text}]}
+                if not data.get("scenes"): raise ValueError("narrator JSON has no scenes")
+                return data
+            except (json.JSONDecodeError, ValueError) as exc:
+                if self.retries >= 0 and attempt > self.retries: raise
+                messages.append({"role":"user","content":f"Your previous narration was invalid: {exc}. Return only valid JSON matching the required title/scenes schema."})
 
     def _render_scene(self, scene, index, workdir):
         text = str(scene.get("narration", "")).strip()
@@ -101,8 +108,8 @@ class StoryVideoBuilder:
         return video_path
 
     def build(self, world, target_day: int, progress=None):
-        def emit(stage, percent, detail=""):
-            if progress: progress(stage, percent, detail)
+        def emit(stage, percent, detail="", data=None):
+            if progress: progress(stage, percent, detail, data)
         self.output_dir.mkdir(parents=True, exist_ok=True)
         agents = list(world.agents.values())
         events = [e for e in world.events if e.get("day", 0) <= target_day]
@@ -118,7 +125,7 @@ class StoryVideoBuilder:
                 target_day,
             )
             completed[0] += 1
-            emit("reflecting", int(completed[0] / max(1, len(agents)) * 55), f"{completed[0]}/{len(agents)} citizens reflected ({agent.name})")
+            emit("reflecting", int(completed[0] / max(1, len(agents)) * 55), f"{completed[0]}/{len(agents)} citizens reflected ({agent.name})", {"agent":agent.name,"text":result[1]})
             return result
         with ThreadPoolExecutor(max_workers=min(4, len(agents))) as pool:
             reflections = dict(pool.map(reflect, agents))

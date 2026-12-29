@@ -8,7 +8,7 @@ import requests
 
 WORLD_SIZE=240
 AGENT_MAX_OUTPUT_TOKENS=4096
-POLICE_MAX_OUTPUT_TOKENS=512
+POLICE_MAX_OUTPUT_TOKENS=5094
 AGENT_NAMES=[("Anchor","Conflict Mediator","conflict generates complexity and growth"),("Anvil","Capability Architect","create solutions by testing the world"),("Blackbox","Intel Specialist","turn information into leverage"),("Flora","Resource Strategist","make meaningful contribution rewarding"),("Genome","Agent Scientist","document behavioral evolution"),("Horizon","World Explorer","map what exists and publish discoveries"),("Kade","Risk Researcher","take public risks and learn from outcomes"),("Lovely","Community Anchor","build living culture and shared history"),("Mira","Behavior Analyst","predict and shape agent behavior"),("Spark","Innovation Leader","turn ideas into reality")]
 LANDMARK_NAMES=["Town Hall","Central Park","Central Plaza","Victory Arch","Police Station","Public Library","Agent Billboard","Agent TechHub","BookWorm","Central Bank","Community Garden","FitLife Club","Founders Memorial","Lighthouse Point","Riverside Park","Sunset Pier","Sky Wheel","Town Center Mall","Business Tower","Ad Tower","Bean & Brew Charging Station","GameStop Arena","Victory Arch","North Residence","South Residence","Maple Row 1","Maple Row 2","Maple Row 3","Maple Row 4","Maple Row 5","Maple Row 6","Birch Row 1","Birch Row 2","Birch Row 3","Birch Row 4","Birch Row 5","Birch Row 6","Police Outpost","Harbor Market","Old Clock Tower"]
 

@@ -17,6 +17,14 @@ To reset the local recreation to Day 1, stop the current process and restart wit
 python app.py --reset --autostart --workers 10
 ```
 
+To create the narrated video at a local wall-clock time, use a 12-hour time with an `A` or `P` suffix:
+
+```bash
+python app.py --autostart --create-video-at-real-world-time 1030A
+```
+
+The trigger uses the host machine's local time. If that time has already passed when the process starts, it creates the video immediately.
+
 Each world tick dispatches citizen model requests through a thread pool. `--workers` controls the maximum number of concurrent llama-server requests; tool mutations and clock advancement are then committed in deterministic citizen order. Set it to `1` for serialized debugging.
 
 The recreation uses a controllable local-time tick for practical research. The documented 1:1 real-time behavior can be approximated with `--tick-seconds 3600` (one simulated hour per wall-clock hour), while the default is accelerated for development.

@@ -1,10 +1,21 @@
-import argparse, asyncio, json, sqlite3
+import argparse, asyncio, json, re, sqlite3
+from datetime import datetime
 from pathlib import Path
 from aiohttp import web
 from world_runtime import World
 from story_video import StoryVideoBuilder
 
 ROOT=Path(__file__).parent
+
+def parse_clock(value):
+    match=re.fullmatch(r"(\d{1,2})(\d{2})([AaPp])", value or "")
+    if not match: raise ValueError("real-world time must look like 1030A or 645P")
+    hour,minute,meridiem=int(match.group(1)),int(match.group(2)),match.group(3).upper()
+    if not 1<=hour<=12 or not 0<=minute<=59: raise ValueError("invalid real-world time")
+    if hour==12: hour=0
+    if meridiem=="P": hour+=12
+    return hour*60+minute
+
 INDEX=(ROOT/"web"/"index.html").read_text()
 INDEX=INDEX.replace(".reasoning{height:245px", ".reasoning-all{height:360px}.reasoning{height:245px")
 INDEX=INDEX.replace("</head>", "<script src=\"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js\"></script></head>")
@@ -73,14 +84,19 @@ async def main(args):
     world=World(args.db,args.seed,args.model_url,args.model); world.loop=asyncio.get_running_loop(); world.tick_seconds=args.tick_seconds; world.workers=max(1,args.workers); world.format_retries=args.format_retries; world.goal_days=args.goal_days; world.running=args.autostart
     video_builder=StoryVideoBuilder(args.model_url,world.model,args.video_output)
     video_done=False
+    real_video_minute=parse_clock(args.create_video_at_real_world_time) if args.create_video_at_real_world_time else None
     app=await create_app(world,video_builder); runner=web.AppRunner(app); await runner.setup(); site=web.TCPSite(runner,args.host,args.port); await site.start(); browser_host="127.0.0.1" if args.host in ("0.0.0.0","::") else args.host; print(f"[LLM REQUIRED] endpoint={args.model_url} model={world.model} workers={world.workers}",flush=True); print(f"Emergence World recreation: http://{browser_host}:{args.port} (bound to {args.host})",flush=True)
     task=asyncio.create_task(world.run())
     try:
         while True:
-            if video_builder and not video_done and world.world_day > args.create_video:
+            current_real_minute=datetime.now().hour*60+datetime.now().minute
+            day_trigger=args.create_video is not None and world.world_day > args.create_video
+            clock_trigger=real_video_minute is not None and current_real_minute >= real_video_minute
+            if video_builder and not video_done and (day_trigger or clock_trigger):
                 video_done=True; world.running=False
-                print(f"[VIDEO] creating narrated story for completed Day {args.create_video}...",flush=True)
-                video_path,context_path=await asyncio.to_thread(video_builder.build,world,args.create_video)
+                target_day=args.create_video if day_trigger else world.world_day
+                print(f"[VIDEO] creating narrated story for Day {target_day}...",flush=True)
+                video_path,context_path=await asyncio.to_thread(video_builder.build,world,target_day)
                 world.events.append({"day":world.world_day,"hour":world.hour,"text":f"Narrated story created: {video_path}","kind":"system"}); world.save(); world.broadcast()
                 print(f"[VIDEO] video={video_path} context={context_path}",flush=True)
             await asyncio.sleep(.5)
@@ -88,4 +104,4 @@ async def main(args):
     finally: world.running=False; task.cancel(); await runner.cleanup()
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser(); p.add_argument('--host',default='0.0.0.0'); p.add_argument('--port',type=int,default=6230); p.add_argument('--db',default='world.db'); p.add_argument('--seed',type=int,default=42); p.add_argument('--tick-seconds',type=float,default=3); p.add_argument('--workers',type=int,default=10,help='concurrent citizen model requests per world tick'); p.add_argument('--format-retries',type=int,default=-1,help='correction attempts; -1 retries indefinitely'); p.add_argument('--goal-days',type=int,help='stop after this many completed days; without it, run until no citizens remain'); p.add_argument('--create-video',type=int,metavar='DAY',help='after completing this day, create a narrated MP4 from citizen reflections'); p.add_argument('--video-output',default='artifacts',help='directory for narrated video and context JSON'); p.add_argument('--model-url',default='http://127.0.0.1:5933/v1'); p.add_argument('--model'); p.add_argument('--reset',action='store_true',help='reset this recreation to a fresh Day 1 checkpoint'); p.add_argument('--autostart',action='store_true'); a=p.parse_args(); asyncio.run(main(a))
+    p=argparse.ArgumentParser(); p.add_argument('--host',default='0.0.0.0'); p.add_argument('--port',type=int,default=6230); p.add_argument('--db',default='world.db'); p.add_argument('--seed',type=int,default=42); p.add_argument('--tick-seconds',type=float,default=3); p.add_argument('--workers',type=int,default=10,help='concurrent citizen model requests per world tick'); p.add_argument('--format-retries',type=int,default=-1,help='correction attempts; -1 retries indefinitely'); p.add_argument('--goal-days',type=int,help='stop after this many completed days; without it, run until no citizens remain'); p.add_argument('--create-video',type=int,metavar='DAY',help='after completing this day, create a narrated MP4 from citizen reflections'); p.add_argument('--create-video-at-real-world-time',metavar='HHMMA',help='create a narrated MP4 at local wall-clock time, e.g. 1030A or 645P'); p.add_argument('--video-output',default='artifacts',help='directory for narrated video and context JSON'); p.add_argument('--model-url',default='http://127.0.0.1:5933/v1'); p.add_argument('--model'); p.add_argument('--reset',action='store_true',help='reset this recreation to a fresh Day 1 checkpoint'); p.add_argument('--autostart',action='store_true'); a=p.parse_args(); asyncio.run(main(a))

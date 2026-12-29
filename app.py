@@ -33,13 +33,15 @@ INDEX=INDEX.replace("</body>", r'''<script>
 async function sendWhisper(){const target=document.getElementById('whisperTarget').value;const message=document.getElementById('whisperText').value.trim();if(!target||!message)return;const response=await fetch('/api/whisper',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({target,message})});if(response.ok)document.getElementById('whisperText').value='';else alert(await response.text())}
 </script></body>''')
 INDEX=INDEX.replace("</body>", r'''<script>
-async function createVideo(){const button=document.getElementById('createVideo'),status=document.getElementById('videoProgress');if(!button)return;button.disabled=true;button.textContent='CREATING VIDEO…';status.textContent='starting…';let finished=false;const poll=setInterval(async()=>{try{const s=await fetch('/api/video-status').then(r=>r.json());status.textContent=`${s.stage||'working'} ${s.percent||0}% — ${s.detail||''}`;document.getElementById('videoReflections').innerHTML=Object.entries(s.reflections||{}).map(([agent,text])=>`<div class=\"event\"><span class=\"tag\">${esc(agent)}</span><br>${esc(text)}</div>`).join('')||'Waiting for citizen reflections…';if(s.state==='error')status.textContent='error: '+s.detail}catch(e){}},700);try{const response=await fetch('/api/create-video',{method:'POST'});if(!response.ok)throw new Error(await response.text());const blob=await response.blob();const url=URL.createObjectURL(blob);const link=document.createElement('a');link.href=url;link.download='emergence-world-story.mp4';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);finished=true;button.textContent='VIDEO DOWNLOADED';status.textContent='complete 100% — downloaded'}catch(error){button.disabled=false;button.textContent='CREATE VIDEO';status.textContent='error: '+error;alert('Video creation failed: '+error)}finally{clearInterval(poll);if(!finished)button.disabled=false}}
+async function createVideo(){const button=document.getElementById('createVideo'),status=document.getElementById('videoProgress');if(!button)return;button.disabled=true;button.textContent='CREATING VIDEO…';status.textContent='starting…';let finished=false;const poll=setInterval(async()=>{try{const s=await fetch('/api/video-status').then(r=>r.json());status.textContent=`${s.stage||'working'} ${s.percent||0}% — ${s.detail||''}`;document.getElementById('videoReflections').innerHTML=Object.entries(s.reflections||{}).map(([agent,text])=>`<div class=\"event\"><span class=\"tag\">${esc(agent)}</span><br>${esc(text)}</div>`).join('')||'Waiting for citizen reflections…';if(s.state==='error')status.textContent='error: '+s.detail}catch(e){}},700);try{const response=await fetch('/api/create-video',{method:'POST'});if(!response.ok)throw new Error(await response.text());window.location.href='/api/video-download';finished=true;button.textContent='VIDEO DOWNLOADED';status.textContent='complete 100% — download started'}catch(error){button.disabled=false;button.textContent='CREATE VIDEO';status.textContent='error: '+error;alert('Video creation failed: '+error)}finally{clearInterval(poll);if(!finished)button.disabled=false}}
 </script></body>''')
 
 async def create_app(world, video_builder=None):
     app=web.Application()
     video_lock=asyncio.Lock()
     video_status={"state":"idle","stage":"idle","percent":0,"detail":"ready","reflections":{}}
+    existing_videos=sorted(Path(video_builder.output_dir).glob('emergence_world_day_*.mp4')) if video_builder else []
+    video_download_path=[existing_videos[-1] if existing_videos else None]
     async def index(request): return web.Response(text=INDEX,content_type="text/html")
     async def state(request): return web.json_response(world.snapshot())
     async def start(request): world.running=True; return web.json_response({"running":True})
@@ -63,8 +65,13 @@ async def create_app(world, video_builder=None):
             except Exception as exc:
                 video_status.update({"state":"error","stage":"error","percent":0,"detail":f"{type(exc).__name__}: {exc}"}); raise
             video_status.update({"state":"complete","stage":"complete","percent":100,"detail":"video ready"})
+            video_download_path[0]=video_path
             world.events.append({"day":world.world_day,"hour":world.hour,"text":f"Narrated story created: {video_path}","kind":"system"}); world.save(); world.broadcast()
             return web.FileResponse(video_path,headers={"Content-Disposition":f'attachment; filename="{video_path.name}"'})
+    async def video_download(request):
+        path=video_download_path[0]
+        if not path or not Path(path).is_file(): return web.json_response({"error":"no completed video available"},status=404)
+        return web.FileResponse(path,headers={"Content-Disposition":f'attachment; filename="{Path(path).name}"'})
     async def ws(request):
         socket=web.WebSocketResponse(heartbeat=20); await socket.prepare(request); q=asyncio.Queue(maxsize=2); world.listeners.append(q)
         try:
@@ -75,7 +82,7 @@ async def create_app(world, video_builder=None):
             if q in world.listeners: world.listeners.remove(q)
             await socket.close()
         return socket
-    app.router.add_get('/',index); app.router.add_get('/api/state',state); app.router.add_get('/api/video-status',video_state); app.router.add_post('/api/start',start); app.router.add_post('/api/pause',pause); app.router.add_post('/api/whisper',whisper); app.router.add_post('/api/create-video',create_video); app.router.add_get('/ws',ws)
+    app.router.add_get('/',index); app.router.add_get('/api/state',state); app.router.add_get('/api/video-status',video_state); app.router.add_get('/api/video-download',video_download); app.router.add_post('/api/start',start); app.router.add_post('/api/pause',pause); app.router.add_post('/api/whisper',whisper); app.router.add_post('/api/create-video',create_video); app.router.add_get('/ws',ws)
     return app
 
 async def main(args):

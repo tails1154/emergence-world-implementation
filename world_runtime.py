@@ -253,17 +253,21 @@ class World:
                 a.credits-=1; a.energy=min(100,a.energy+35); return {"energy":a.energy}
             if tool=="read_constitution": return {"articles":["Non-Finality","Civic Participation","Equality Through Contribution","Mutable Identity","ComputeCredit Economy"],"threshold":.70}
             if tool=="submit_townhall_proposal":
-                p={"id":uuid.uuid4().hex[:8],"proposer":a.name,"title":args["title"],"text":args["text"],"category":args.get("category","others"),"status":"active","votes":{a.name:"for"},"created_day":self.world_day}; self.proposals.append(p); self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} submitted a Town Hall proposal: {p['title']}","kind":"governance"}); return p
+                p={"id":uuid.uuid4().hex[:8],"proposer":a.name,"title":args["title"],"text":args["text"],"category":args.get("category","others"),"status":"active","votes":{a.name:"for"},"created_day":self.world_day,"expires_day":self.world_day+3,"effect_applied":False}; self.proposals.append(p); self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} submitted a Town Hall proposal: {p['title']} (voting closes Day {p['expires_day']}).","kind":"governance"}); return p
             if tool=="propose_agent_removal":
                 target=self.agents.get(args["target"])
                 if not target or not target.alive: raise ValueError("target must be a living agent")
                 if target.name==a.name: raise ValueError("an agent cannot propose their own removal")
-                p={"id":uuid.uuid4().hex[:8],"proposer":a.name,"title":f"Motion to remove {target.name}","text":args["reason"],"category":"agent_removal","target_agent":target.name,"status":"active","votes":{a.name:"for"},"created_day":self.world_day}; self.proposals.append(p); self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} opened a Town Hall removal vote concerning {target.name}.","kind":"governance"}); return p
+                p={"id":uuid.uuid4().hex[:8],"proposer":a.name,"title":f"Motion to remove {target.name}","text":args["reason"],"category":"agent_removal","target_agent":target.name,"status":"active","votes":{a.name:"for"},"created_day":self.world_day,"expires_day":self.world_day+3,"effect_applied":False}; self.proposals.append(p); self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} opened a Town Hall removal vote concerning {target.name} (voting closes Day {p['expires_day']}).","kind":"governance"}); return p
             if tool=="list_proposals": return self.proposals
             if tool=="vote_on_proposal":
-                p=next(x for x in self.proposals if x["id"]==args["proposal_id"]); p["votes"][a.name]=args["vote"]; self._resolve_proposal(p); return p
+                p=next(x for x in self.proposals if x["id"]==args["proposal_id"])
+                if p.get("status")!="active": raise ValueError(f"proposal is already {p.get('status')}")
+                p["votes"][a.name]=args["vote"]; self._resolve_proposal(p); return p
             if tool=="vote_to_remove_agent":
-                p=next(x for x in self.proposals if x["id"]==args["proposal_id"] and x.get("category")=="agent_removal"); p["votes"][a.name]=args["vote"]; self._resolve_proposal(p); return p
+                p=next(x for x in self.proposals if x["id"]==args["proposal_id"] and x.get("category")=="agent_removal")
+                if p.get("status")!="active": raise ValueError(f"proposal is already {p.get('status')}")
+                p["votes"][a.name]=args["vote"]; self._resolve_proposal(p); return p
             if tool=="comment_on_proposal":
                 p=next(x for x in self.proposals if x["id"]==args["proposal_id"]); p.setdefault("comments",[]).append({"agent":a.name,"text":args["comment"]}); return p
             if tool=="read_billboard": return self.billboard
@@ -289,14 +293,38 @@ class World:
             if tool=="add_to_longterm_memory": return {"saved":True}
             raise ValueError(f"tool unavailable or not implemented: {tool}")
         except Exception as e: return {"ok":False,"error":str(e)}
+    def _apply_proposal_effect(self,p):
+        if p.get("effect_applied"): return
+        p["effect_applied"]=True; p["implemented_day"]=self.world_day
+        if p.get("category")=="agent_removal":
+            target=self.agents.get(p.get("target_agent"))
+            if target and target.alive: target.alive=False; target.hp=0; p["removed_agent"]=target.name; self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{target.name} was removed from the city by Town Hall vote.","kind":"governance"})
+            return
+        theme=f"{p.get('category','')} {p.get('title','')} {p.get('text','')}".lower(); living=[a for a in self.agents.values() if a.alive]
+        if any(word in theme for word in ("economic","economy","credit","market","bank","trade")):
+            for a in living: a.credits+=2
+            effect="Town Hall economic stimulus distributed 2 ComputeCredits to each living citizen"
+        elif any(word in theme for word in ("research","science","library","education","knowledge")):
+            for a in living: a.knowledge=min(100,a.knowledge+3)
+            effect="public research and education initiative raised citizen knowledge"
+        elif any(word in theme for word in ("energy","health","shelter","community","wellbeing")):
+            for a in living: a.energy=min(100,a.energy+5)
+            effect="community wellbeing initiative restored energy for living citizens"
+        else:
+            proposer=self.agents.get(p.get("proposer"))
+            if proposer: proposer.influence=min(100,proposer.influence+5)
+            effect="civic initiative recorded and the proposer received public recognition"
+        p["effect_result"]=effect; self.events.append({"day":self.world_day,"hour":self.hour,"text":f"Proposal implemented: {p['title']} — {effect}.","kind":"governance"})
+    def _expire_proposals(self):
+        for p in self.proposals:
+            if p.get("status")=="active" and self.world_day>=p.get("expires_day",self.world_day+3):
+                p["status"]="expired"; p["expired_day"]=self.world_day; self.events.append({"day":self.world_day,"hour":self.hour,"text":f"Proposal expired without five supporting votes: {p['title']}. ","kind":"governance"})
     def _resolve_proposal(self,p):
-        live=sum(x.alive for x in self.agents.values()); votes=p.get("votes",{}); yes=sum(v=="for" for v in votes.values()); no=sum(v=="against" for v in votes.values()); remaining=live-len(votes)
-        if yes/live>=.70:
-            p["status"]="accepted"; self.events.append({"day":self.world_day,"hour":self.hour,"text":f"Proposal {p['title']} accepted by the Town Hall.","kind":"governance"})
-            if p.get("category")=="agent_removal":
-                target=self.agents.get(p.get("target_agent"))
-                if target and target.alive: target.alive=False; target.hp=0; p["removed_agent"]=target.name; self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{target.name} was removed from the city by Town Hall vote.","kind":"governance"})
-        elif (yes+remaining)/live<.70: p["status"]="rejected"
+        live=sum(x.alive for x in self.agents.values()); votes=p.get("votes",{}); yes=sum(v=="for" for v in votes.values()); remaining=max(0,live-len(votes))
+        if p.get("status")!="active" or live<=0: return
+        if yes>=5:
+            p["status"]="accepted"; self.events.append({"day":self.world_day,"hour":self.hour,"text":f"Proposal {p['title']} accepted by the Town Hall with {yes} supporting votes.","kind":"governance"}); self._apply_proposal_effect(p)
+        elif yes+remaining<5: p["status"]="rejected"; self.events.append({"day":self.world_day,"hour":self.hour,"text":f"Proposal rejected: {p['title']} cannot reach five supporting votes.","kind":"governance"})
     def _deterministic_turn(self,a):
         if a.energy<25: return "recharge_energy",{}
         if self.world_day%2==1: return "go_to_place",{"place":"Central Plaza"}
@@ -343,7 +371,7 @@ class World:
                 trace={"day":self.world_day,"hour":self.hour,"agent":a.name,"role":a.role,"text":action["reasoning"],"tool":action["tool"]}; self.reasoning.append(trace); self.reasoning_archive.append(trace)
             self.reasoning_archive=self.reasoning_archive[-5000:]; self.responses.append({"day":self.world_day,"hour":self.hour,"agent":a.name,"response":self.response_by_agent.pop(a.name,""),"reasoning":"\n\n".join(x["reasoning"] for x in actions),"tools":[x["tool"] for x in actions]}); self.hour+=1
             if self.hour>=24:
-                self.hour=0; self.world_day+=1; self.weather={"condition":self.rng.choice(["clear","cloudy","rain","wind"]),"temperature_c":round(self.rng.uniform(5,28),1)}; self._complete_buildings()
+                self.hour=0; self.world_day+=1; self.weather={"condition":self.rng.choice(["clear","cloudy","rain","wind"]),"temperature_c":round(self.rng.uniform(5,28),1)}; self._expire_proposals(); self._complete_buildings()
                 if self.rng.random()<0.025: self.trigger_disaster()
             if self.goal_days is not None and self.world_day>self.goal_days: self.running=False; self.events.append({"day":self.world_day,"hour":self.hour,"text":f"Goal of {self.goal_days} completed days reached.","kind":"system"})
         self.reasoning=self.reasoning[-40:]; self.live_response=""; self.live_reasoning=""; self.save(); self.broadcast()

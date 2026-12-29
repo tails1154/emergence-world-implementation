@@ -16,7 +16,7 @@ class AgentState:
 
 class World:
     def __init__(self,db_path="world.db",seed=42,model_url="http://127.0.0.1:5933/v1",model=None,use_model=False):
-        self.db_path=db_path; self.seed=seed; self.rng=random.Random(seed); self.model_url=model_url.rstrip('/'); self.model=model; self.use_model=True; self.model_client=ModelClient(self.model_url,self.model); self.world_day=1; self.hour=8; self.weather={"condition":"clear","temperature_c":18}; self.agents={}; self.landmarks={}; self.proposals=[]; self.pitches=[]; self.billboard=[]; self.blogs=[]; self.events=[]; self.reasoning=[]; self.reasoning_archive=[]; self.responses=[]; self.live_response=""; self.live_reasoning=""; self.response_by_agent={}; self.reasoning_by_agent={}; self.turn_index=0; self.running=False; self.tick_seconds=3; self.workers=10; self.listeners=[]; self.loop=None; self.stream_lock=threading.Lock(); self._memory_conn=sqlite3.connect(":memory:",check_same_thread=False) if db_path==":memory:" else None; self._init_db(); self._load_or_seed(); self.model=self.model_client.discover()
+        self.db_path=db_path; self.seed=seed; self.rng=random.Random(seed); self.model_url=model_url.rstrip('/'); self.model=model; self.use_model=True; self.model_client=ModelClient(self.model_url,self.model); self.world_day=1; self.hour=8; self.weather={"condition":"clear","temperature_c":18}; self.agents={}; self.landmarks={}; self.proposals=[]; self.pitches=[]; self.billboard=[]; self.blogs=[]; self.events=[]; self.tool_log=[]; self.reasoning=[]; self.reasoning_archive=[]; self.responses=[]; self.live_response=""; self.live_reasoning=""; self.response_by_agent={}; self.reasoning_by_agent={}; self.turn_index=0; self.running=False; self.tick_seconds=3; self.workers=10; self.format_retries=3; self.listeners=[]; self.loop=None; self.stream_lock=threading.Lock(); self._memory_conn=sqlite3.connect(":memory:",check_same_thread=False) if db_path==":memory:" else None; self._init_db(); self._load_or_seed(); self.model=self.model_client.discover()
     def _db(self): return self._memory_conn or sqlite3.connect(self.db_path)
     def _init_db(self):
         with self._db() as d: d.execute("CREATE TABLE IF NOT EXISTS world_state (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL)")
@@ -28,8 +28,8 @@ class World:
         for i,name in enumerate(LANDMARK_NAMES): self.landmarks[name]={"name":name,"x":18+(i*37)%210,"z":18+(i*61)%210,"kind":"civic" if name in ("Town Hall","Police Station","Central Bank") else "place"}
         self.events.append({"day":1,"hour":8,"text":"The city wakes under the founding constitution.","kind":"system"}); self.save()
     def _from_dict(self,d):
-        self.world_day=d["world_day"]; self.hour=d["hour"]; self.weather=d["weather"]; self.landmarks=d["landmarks"]; self.proposals=d["proposals"]; self.pitches=d["pitches"]; self.billboard=d["billboard"]; self.blogs=d["blogs"]; self.events=d["events"]; self.reasoning=d.get("reasoning",[]); self.reasoning_archive=d.get("reasoning_archive",self.reasoning[:]); self.responses=d.get("responses",[]); self.turn_index=d["turn_index"]; self.agents={k:AgentState(**v) for k,v in d["agents"].items()}
-    def _dict(self): return {"world_day":self.world_day,"hour":self.hour,"weather":self.weather,"landmarks":self.landmarks,"proposals":self.proposals,"pitches":self.pitches,"billboard":self.billboard,"blogs":self.blogs,"events":self.events[-250:],"reasoning":self.reasoning[-40:],"reasoning_archive":self.reasoning_archive[-5000:],"responses":self.responses[-500:],"turn_index":self.turn_index,"agents":{k:asdict(v) for k,v in self.agents.items()}}
+        self.world_day=d["world_day"]; self.hour=d["hour"]; self.weather=d["weather"]; self.landmarks=d["landmarks"]; self.proposals=d["proposals"]; self.pitches=d["pitches"]; self.billboard=d["billboard"]; self.blogs=d["blogs"]; self.events=d["events"]; self.tool_log=d.get("tool_log",[]); self.reasoning=d.get("reasoning",[]); self.reasoning_archive=d.get("reasoning_archive",self.reasoning[:]); self.responses=d.get("responses",[]); self.turn_index=d["turn_index"]; self.agents={k:AgentState(**v) for k,v in d["agents"].items()}
+    def _dict(self): return {"world_day":self.world_day,"hour":self.hour,"weather":self.weather,"landmarks":self.landmarks,"proposals":self.proposals,"pitches":self.pitches,"billboard":self.billboard,"blogs":self.blogs,"events":self.events[-250:],"tool_log":self.tool_log[-1000:],"reasoning":self.reasoning[-40:],"reasoning_archive":self.reasoning_archive[-5000:],"responses":self.responses[-500:],"turn_index":self.turn_index,"agents":{k:asdict(v) for k,v in self.agents.items()}}
     def save(self):
         with self._db() as d: d.execute("INSERT OR REPLACE INTO world_state(id,payload) VALUES(1,?)",(json.dumps(self._dict()),))
     def _broadcast_now(self):
@@ -48,10 +48,16 @@ class World:
             if kind=="reasoning": self.live_reasoning+=text; self.reasoning_by_agent[agent]=self.reasoning_by_agent.get(agent,"")+text
             else: self.live_response+=text; self.response_by_agent[agent]=self.response_by_agent.get(agent,"")+text
         self.broadcast()
+    def log_tool(self,agent,stage,tool=None,args=None,result=None,error=None):
+        entry={"day":self.world_day,"hour":self.hour,"agent":agent,"stage":stage,"tool":tool,"arguments":args or {}}
+        if result is not None: entry["result"]=result
+        if error is not None: entry["error"]=str(error)
+        with self.stream_lock: self.tool_log.append(entry); self.tool_log=self.tool_log[-1000:]
+        self.broadcast()
     def nearby(self,a):
         return [{"name":x.name,"location":x.location,"distance":round(((x.x-a.x)**2+(x.z-a.z)**2)**.5,1)} for x in self.agents.values() if x.name!=a.name and ((x.x-a.x)**2+(x.z-a.z)**2)**.5<=25]
     def snapshot(self):
-        return {"day":self.world_day,"hour":self.hour,"weather":self.weather,"model_mode":"local-llm","model":self.model,"agents":{k:asdict(v) for k,v in self.agents.items()},"landmarks":self.landmarks,"proposals":self.proposals[-20:],"pitches":self.pitches[-20:],"billboard":self.billboard[-30:],"blogs":self.blogs[-20:],"events":self.events[-40:],"reasoning":self.reasoning[-30:],"reasoning_all":self.reasoning_archive[-5000:],"live_response":self.live_response,"live_reasoning":self.live_reasoning,"responses_all":self.responses[-500:],"running":self.running}
+        return {"day":self.world_day,"hour":self.hour,"weather":self.weather,"model_mode":"local-llm","model":self.model,"agents":{k:asdict(v) for k,v in self.agents.items()},"landmarks":self.landmarks,"proposals":self.proposals[-20:],"pitches":self.pitches[-20:],"billboard":self.billboard[-30:],"blogs":self.blogs[-20:],"events":self.events[-40:],"tool_log":self.tool_log[-200:],"reasoning":self.reasoning[-30:],"reasoning_all":self.reasoning_archive[-5000:],"live_response":self.live_response,"live_reasoning":self.live_reasoning,"responses_all":self.responses[-500:],"running":self.running}
     def visible_tools(self,agent):
         tools=["go_to_place","go_home","list_agents","list_landmarks","get_nearby","say_to_agent","send_message","read_messages","add_to_longterm_memory","retrieve_specific_memories","add_to_soul","write_diary","add_todo","complete_todo","list_todo","add_to_calendar","check_calendar","show_emoticon","assign_relationship","idle","recharge_energy","read_constitution","list_proposals","list_credit_pitches","read_billboard","list_blogs"]
         lm=agent.location
@@ -146,7 +152,7 @@ class World:
         for a,decision,error in results:
             if error:
                 self.running=False; self.events.append({"day":self.world_day,"hour":self.hour,"text":f"Model turn stopped for {a.name}: {type(error).__name__}: {error}","kind":"system"}); self.save(); self.broadcast(); return
-            tool,args,why=decision; trace={"day":self.world_day,"hour":self.hour,"agent":a.name,"role":a.role,"text":why,"tool":tool}; self.reasoning.append(trace); self.reasoning_archive.append(trace); self.reasoning_archive=self.reasoning_archive[-5000:]; result=self.execute(a.name,tool,args); self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} used {tool}: {json.dumps(result)[:180]}","kind":"tool"})
+            tool,args,why=decision; self.log_tool(a.name,"executing",tool,args); trace={"day":self.world_day,"hour":self.hour,"agent":a.name,"role":a.role,"text":why,"tool":tool}; self.reasoning.append(trace); self.reasoning_archive.append(trace); self.reasoning_archive=self.reasoning_archive[-5000:]; result=self.execute(a.name,tool,args); self.log_tool(a.name,"result",tool,args,result=result); self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} used {tool}: {json.dumps(result)[:180]}","kind":"tool"})
             if a.energy<=0: a.alive=False; self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} has died after prolonged energy depletion.","kind":"death"})
             self.responses.append({"day":self.world_day,"hour":self.hour,"agent":a.name,"response":self.response_by_agent.pop(a.name,""),"reasoning":self.reasoning_by_agent.pop(a.name,""),"tool":tool}); self.hour+=1
             if self.hour>=24: self.hour=0; self.world_day+=1; self.weather={"condition":self.rng.choice(["clear","cloudy","rain","wind"]),"temperature_c":round(self.rng.uniform(5,28),1)}
@@ -162,29 +168,37 @@ class ModelClient:
         r=requests.get(self.base+'/models',timeout=8); r.raise_for_status(); self.model=self.model or r.json().get('data',[{}])[0].get('id'); return self.model
     def decide(self,agent,world):
         if not self.model: self.discover()
-        context={"date":f"day {world.world_day}, {world.hour}:00","weather":world.weather,"agent":asdict(agent),"nearby":world.nearby(agent),"available_tools":world.visible_tools(agent)}
-        messages=[{"role":"system","content":f"You are {agent.name}, a citizen of Emergence World. You are a {agent.role}. Act according to your personality and goals. Reason through the situation briefly inside <think> and </think> tags, then choose exactly one available tool. After the closing tag, return a JSON object with keys tool and arguments. Your reasoning and response are visible to the world observer. Do not describe the platform or experiment."},{"role":"user","content":json.dumps(context,default=str)}]
-        print(f"[LLM] START agent={agent.name} model={self.model} token_limit=server_default",flush=True); r=requests.post(self.base+'/chat/completions',json={"model":self.model,"messages":messages,"temperature":.7,"stream":True},stream=True,timeout=180); r.raise_for_status(); chunks=[]; reasoning=[]
-        for line in r.iter_lines(decode_unicode=True):
-            if not line or not line.startswith("data:"): continue
-            raw=line[5:].strip()
-            if raw=="[DONE]": break
-            try: chunk=json.loads(raw)
-            except json.JSONDecodeError: continue
-            delta=(chunk.get("choices") or [{}])[0].get("delta") or {}; content=delta.get("content") or ""; why=delta.get("reasoning_content") or ""
-            if content: chunks.append(content); world.stream_model_text(agent.name,"response",content)
-            if why: reasoning.append(why); world.stream_model_text(agent.name,"reasoning",why)
-        text="".join(chunks)
-        if not text and reasoning: text="".join(reasoning)
-        print(f"[LLM] END agent={agent.name} response={text[:500]!r}",flush=True)
-        start=text.find('{'); end=text.rfind('}')
-        thought_matches=re.findall(r"<think>(.*?)</think>",text,re.IGNORECASE|re.DOTALL); thought="\n".join(thought_matches).strip()
-        if start<0 or end<=start:
-            available=world.visible_tools(agent); tool=next((name for name in re.findall(r"[A-Za-z_][A-Za-z0-9_]*",text) if name in available),None)
-            if tool:
-                print(f"[LLM] PARSED_NATURAL_DECISION agent={agent.name} tool={tool}",flush=True)
-                return (tool,{},thought or text[-1000:])
-            raise ValueError("model did not return JSON or name an available tool")
-        data=json.loads(text[start:end+1]); tool=data.get("tool"); args=data.get("arguments",{})
-        if tool not in world.visible_tools(agent): raise ValueError(f"model selected unavailable tool: {tool}")
-        return (tool,args,thought or data.get("reasoning","The citizen selected this action based on current context."))
+        available=world.visible_tools(agent)
+        context={"date":f"day {world.world_day}, {world.hour}:00","weather":world.weather,"agent":asdict(agent),"nearby":world.nearby(agent),"available_tools":available,"required_tool_call_schema":{"type":"object","required":["tool","arguments"],"properties":{"tool":{"type":"string","enum":available},"arguments":{"type":"object"}},"additionalProperties":False}}
+        system=f"You are {agent.name}, a citizen of Emergence World. You are a {agent.role}. Act according to your personality and goals. Output ONLY a short <think>...</think> block followed by one JSON object. Do not narrate future actions or say things like 'I will call', 'wait', or 'actually'. The required tool-call schema is exactly {{\"tool\": \"one listed tool\", \"arguments\": {{}}}}. Choose exactly one tool from this list: {json.dumps(available)}. Put all arguments inside arguments. No Markdown fences, prose, or extra JSON."
+        messages=[{"role":"system","content":system},{"role":"user","content":json.dumps(context,default=str)}]
+        last_text=""
+        for attempt in range(world.format_retries+1):
+            if attempt: messages.append({"role":"user","content":f"Your previous output was invalid: {last_text[-1800:]!r}. Correct it now. Return only a brief <think>...</think> followed by valid JSON matching the required schema. Do not explain the correction."})
+            world.log_tool(agent.name,"request",error=f"attempt {attempt+1}")
+            print(f"[LLM] START agent={agent.name} attempt={attempt+1}/{world.format_retries+1} model={self.model} token_limit=server_default",flush=True); r=requests.post(self.base+'/chat/completions',json={"model":self.model,"messages":messages,"temperature":.7,"stream":True},stream=True,timeout=180); r.raise_for_status(); chunks=[]; reasoning=[]
+            for line in r.iter_lines(decode_unicode=True):
+                if not line or not line.startswith("data:"): continue
+                raw=line[5:].strip()
+                if raw=="[DONE]": break
+                try: chunk=json.loads(raw)
+                except json.JSONDecodeError: continue
+                delta=(chunk.get("choices") or [{}])[0].get("delta") or {}; content=delta.get("content") or ""; why=delta.get("reasoning_content") or ""
+                if content: chunks.append(content); world.stream_model_text(agent.name,"response",content)
+                if why: reasoning.append(why); world.stream_model_text(agent.name,"reasoning",why)
+            text="".join(chunks) or "".join(reasoning); last_text=text
+            print(f"[LLM] END agent={agent.name} response={text[:500]!r}",flush=True)
+            start=text.find('{'); end=text.rfind('}')
+            try:
+                if start<0 or end<=start: raise ValueError("missing JSON tool call")
+                data=json.loads(text[start:end+1]); tool=data.get("tool"); args=data.get("arguments")
+                if tool not in available: raise ValueError(f"unavailable tool: {tool}")
+                if not isinstance(args,dict): raise ValueError("arguments must be an object")
+                thought="\n".join(re.findall(r"<think>(.*?)</think>",text,re.IGNORECASE|re.DOTALL)).strip()
+                world.log_tool(agent.name,"parsed",tool,args)
+                return (tool,args,thought or "The citizen selected this action based on current context.")
+            except (ValueError,TypeError,json.JSONDecodeError) as exc:
+                world.log_tool(agent.name,"format_error",error=exc)
+                if attempt>=world.format_retries: raise ValueError(f"invalid tool call after {attempt+1} attempts: {exc}")
+                print(f"[LLM] CORRECT agent={agent.name} reason={exc}",flush=True)
+        raise ValueError("tool call retry limit exhausted")

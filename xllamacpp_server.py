@@ -14,7 +14,7 @@ MODEL = os.environ.get(
 )
 HOST = os.environ.get("EMERGENCE_LLM_HOST", "0.0.0.0")
 PORT = int(os.environ.get("EMERGENCE_LLM_PORT", "5933"))
-CONTEXT = int(os.environ.get("EMERGENCE_LLM_CONTEXT", "65536"))
+CONTEXT = int(os.environ.get("EMERGENCE_LLM_CONTEXT", "131072"))
 
 
 def main() -> None:

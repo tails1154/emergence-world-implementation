@@ -93,17 +93,17 @@ class StoryVideoBuilder:
     def _render_scene(self, scene, index, workdir):
         text = str(scene.get("narration", "")).strip()
         heading = str(scene.get("heading", f"Scene {index + 1}")).strip()
-        spoken = f"{heading}. {text}"
+        # Keep speech as continuous prose. Only the on-screen caption is wrapped.
+        spoken = re.sub(r"\s+", " ", f"{heading}. {text}").strip()
         text_path = workdir / f"scene_{index:03d}.txt"
         audio_path = workdir / f"scene_{index:03d}.wav"
         video_path = workdir / f"scene_{index:03d}.mp4"
-        wrapped="\n\n".join("\n".join(textwrap.wrap(paragraph, width=68, break_long_words=False, break_on_hyphens=False)) for paragraph in (heading + "\n\n" + text).split("\n\n"))
-        text_path.write_text(wrapped, encoding="utf-8")
-        piper_bin=shutil.which(os.environ.get("PIPER_BIN","piper")); piper_model=os.environ.get("PIPER_MODEL")
-        if piper_bin and piper_model and Path(piper_model).is_file():
-            subprocess.run([piper_bin,"--model",piper_model,"--output_file",str(audio_path)],input=spoken,text=True,check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-        else:
-            subprocess.run(["espeak-ng","-w",str(audio_path),spoken],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        caption_text = "\n\n".join(
+            "\n".join(textwrap.wrap(paragraph, width=68, break_long_words=False, break_on_hyphens=False))
+            for paragraph in (heading + "\n\n" + text).split("\n\n")
+        )
+        text_path.write_text(caption_text, encoding="utf-8")
+        self._synthesize_audio(spoken, audio_path, workdir)
         font = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
         vf = f"drawtext=fontfile={font}:textfile={text_path}:fontcolor=white:fontsize=30:line_spacing=12:x=100:y=120:box=1:boxcolor=0x071321cc:boxborderw=24"
         subprocess.run(
@@ -113,6 +113,44 @@ class StoryVideoBuilder:
             stderr=subprocess.DEVNULL,
         )
         return video_path
+
+    def _synthesize_audio(self, spoken: str, audio_path: Path, workdir: Path) -> None:
+        """Create narration from unwrapped prose, preferring gTTS when enabled."""
+        tts_mode = os.environ.get("VIDEO_TTS", "gtts").lower()
+        if tts_mode == "gtts":
+            try:
+                from gtts import gTTS
+
+                mp3_path = workdir / f"{audio_path.stem}.mp3"
+                gTTS(text=spoken, lang=os.environ.get("GTTS_LANG", "en"), slow=False).save(str(mp3_path))
+                subprocess.run(
+                    ["ffmpeg", "-y", "-i", str(mp3_path), "-ar", "22050", "-ac", "1", str(audio_path)],
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                return
+            except Exception as exc:
+                print(f"[VIDEO] gTTS unavailable, using local fallback: {exc}", flush=True)
+
+        piper_bin = shutil.which(os.environ.get("PIPER_BIN", "piper"))
+        piper_model = os.environ.get("PIPER_MODEL")
+        if piper_bin and piper_model and Path(piper_model).is_file():
+            subprocess.run(
+                [piper_bin, "--model", piper_model, "--output_file", str(audio_path)],
+                input=spoken,
+                text=True,
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        else:
+            subprocess.run(
+                ["espeak-ng", "-w", str(audio_path), spoken],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
 
     def build(self, world, target_day: int, progress=None):
         def emit(stage, percent, detail="", data=None):

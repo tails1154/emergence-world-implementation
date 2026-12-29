@@ -12,8 +12,13 @@ INDEX=INDEX.replace('<section class="panel"><h2>TOWN HALL GOVERNANCE</h2>', '<se
 INDEX=INDEX.replace('<button onclick="post(\'/api/pause\')">PAUSE</button>', '<button onclick="post(\'/api/pause\')">PAUSE</button> <button id="createVideo" onclick="createVideo()">CREATE VIDEO</button>')
 INDEX=INDEX.replace('<section class="panel"><h2>TOWN HALL GOVERNANCE</h2>', '<section class="panel wide"><h2>LIVE MODEL RESPONSE STREAM</h2><div class="content reasoning reasoning-all" id="liveResponse">Waiting for the next llama-server response...</div></section><section class="panel wide"><h2>TOOL CALL LOG</h2><div class="content feed reasoning-all" id="toolLog">No tool calls yet.</div></section><section class="panel wide"><h2>ALL MODEL RESPONSES</h2><div class="content reasoning reasoning-all" id="responseAll">No model responses received yet.</div></section><section class="panel wide"><h2>ALL MODEL REASONING</h2><div class="content reasoning reasoning-all" id="reasoningAll">No model reasoning received yet.</div></section><section class="panel"><h2>TOWN HALL GOVERNANCE</h2>')
 INDEX=INDEX.replace('<section class="panel wide"><h2>ALL MODEL RESPONSES</h2>', '<section class="panel wide"><h2>CRIMES / POLICE / CUSTODY</h2><div class="content feed reasoning-all" id="crimeLog">No crimes reported.</div></section><section class="panel wide"><h2>ALL MODEL RESPONSES</h2>')
+INDEX=INDEX.replace('<section class="panel wide"><h2>3D WORLD VIEW</h2>', '<section class="panel wide"><h2>WHISPER TO A CITIZEN</h2><div class="content"><select id="whisperTarget"></select> <input id="whisperText" placeholder="Speak as A wise voice" style="min-width:320px;background:#101b2b;color:#e7f0fa;border:1px solid #3b7794;padding:8px"> <button onclick="sendWhisper()">WHISPER</button></div></section><section class="panel wide"><h2>3D WORLD VIEW</h2>')
 INDEX=INDEX.replace(";$('proposals').innerHTML=", ";$('liveResponse').textContent=s.live_response||'Waiting for the next llama-server response...';$('toolLog').innerHTML=(s.tool_log||[]).slice().reverse().map(t=>`<div class=\"event\"><span class=\"tag\">D${t.day} ${String(t.hour).padStart(2,'0')}:00 • ${esc(t.agent)}</span> <b>${esc(t.stage)}</b>${t.tool?' • '+esc(t.tool):''}<br><span class=\"muted\">${t.error?esc(t.error):t.result!==undefined?esc(JSON.stringify(t.result)):t.arguments?esc(JSON.stringify(t.arguments)):''}</span></div>`).join('')||'No tool calls yet.';$('crimeLog').innerHTML=(s.crimes||[]).slice().reverse().map(c=>`<div class=\"event\"><span class=\"tag\">D${c.day} ${String(c.hour).padStart(2,'0')}:00 • ${esc(c.agent)}</span> <b>${esc(c.category)}</b><br>${esc(c.description||'')} • ${esc(c.status)}${c.target?' • target: '+esc(c.target):''}</div>`).join('')||'No crimes reported.';$('responseAll').innerHTML=(s.responses_all||[]).slice().reverse().map(r=>`<div class=\"event\"><span class=\"tag\">D${r.day} ${String(r.hour).padStart(2,'0')}:00 • ${esc(r.agent)}</span><br>${esc(r.response||'')}</div>`).join('')||'No model responses received yet.';$('reasoningAll').innerHTML=(s.reasoning_all||[]).slice().reverse().map(r=>`<div class=\"event\"><span class=\"tag\">D${r.day} ${String(r.hour).padStart(2,'0')}:00 • ${esc(r.agent)}</span><br>${esc(r.text)}<br><span class=\"muted\">selected tool: ${esc(r.tool)}</span></div>`).join('')||'No model reasoning received yet.';$('proposals').innerHTML=")
 INDEX=INDEX.replace("function render(s){", "function render(s){render3D(s);")
+INDEX=INDEX.replace("$('agents').innerHTML=Object.values(s.agents)", "$('whisperTarget').innerHTML=Object.values(s.agents).filter(a=>a.alive).map(a=>`<option value=\"${esc(a.name)}\">${esc(a.name)}</option>`).join('');$('agents').innerHTML=Object.values(s.agents)")
+INDEX=INDEX.replace("</body>", r'''<script>
+async function sendWhisper(){const target=document.getElementById('whisperTarget').value;const message=document.getElementById('whisperText').value.trim();if(!target||!message)return;const response=await fetch('/api/whisper',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({target,message})});if(response.ok)document.getElementById('whisperText').value='';else alert(await response.text())}
+</script></body>''')
 INDEX=INDEX.replace("</body>", r'''<script>
 async function createVideo(){const button=document.getElementById('createVideo');if(!button)return;button.disabled=true;button.textContent='CREATING VIDEO…';try{const response=await fetch('/api/create-video',{method:'POST'});if(!response.ok)throw new Error(await response.text());const blob=await response.blob();const url=URL.createObjectURL(blob);const link=document.createElement('a');link.href=url;link.download='emergence-world-story.mp4';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);button.textContent='VIDEO DOWNLOADED'}catch(error){button.disabled=false;button.textContent='CREATE VIDEO';alert('Video creation failed: '+error)}}
 </script></body>''')
@@ -32,6 +37,11 @@ async def create_app(world, video_builder=None):
     async def state(request): return web.json_response(world.snapshot())
     async def start(request): world.running=True; return web.json_response({"running":True})
     async def pause(request): world.running=False; return web.json_response({"running":False})
+    async def whisper(request):
+        data=await request.json(); target=world.agents.get(data.get("target")); message=str(data.get("message","")).strip()
+        if not target or not target.alive: return web.json_response({"error":"living target required"},status=400)
+        if not message: return web.json_response({"error":"message required"},status=400)
+        target.messages.append({"from":"A wise voice","day":world.world_day,"hour":world.hour,"text":message}); world.events.append({"day":world.world_day,"hour":world.hour,"text":f"A wise voice whispered to {target.name}.","kind":"whisper"}); world.save(); world.broadcast(); return web.json_response({"delivered":True,"target":target.name})
     async def create_video(request):
         if video_builder is None: return web.json_response({"error":"video rendering is unavailable"},status=503)
         if video_lock.locked(): return web.json_response({"error":"a video is already being created"},status=409)
@@ -51,7 +61,7 @@ async def create_app(world, video_builder=None):
             if q in world.listeners: world.listeners.remove(q)
             await socket.close()
         return socket
-    app.router.add_get('/',index); app.router.add_get('/api/state',state); app.router.add_post('/api/start',start); app.router.add_post('/api/pause',pause); app.router.add_post('/api/create-video',create_video); app.router.add_get('/ws',ws)
+    app.router.add_get('/',index); app.router.add_get('/api/state',state); app.router.add_post('/api/start',start); app.router.add_post('/api/pause',pause); app.router.add_post('/api/whisper',whisper); app.router.add_post('/api/create-video',create_video); app.router.add_get('/ws',ws)
     return app
 
 async def main(args):

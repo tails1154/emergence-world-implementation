@@ -261,7 +261,7 @@ class World:
                 result={"ended":True}; self.log_tool(a.name,"result",tool,args,result=result); return actions
             with self.state_lock: result=self.execute(a.name,tool,args)
             self.log_tool(a.name,"result",tool,args,result=result); actions.append({"tool":tool,"arguments":args,"reasoning":why,"result":result}); results.append({"tool":tool,"arguments":args,"result":result}); a.messages.append({"from":"tool","tool":tool,"arguments":args,"day":self.world_day,"result":result})
-            self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} used {tool}: {json.dumps(result)[:180]}","kind":"tool"})
+            self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} used {tool}: {json.dumps(result,default=str)}","kind":"tool"})
             if a.energy<=0: a.alive=False; self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} has died after prolonged energy depletion.","kind":"death"}); return actions
         self.log_tool(a.name,"forced_end", "end_turn", {}, result={"ended":True,"reason":"five tool call limit"}); return actions
     def tick(self):

@@ -5,6 +5,9 @@ import re
 import subprocess
 import tempfile
 import time
+import os
+import shutil
+import textwrap
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -94,11 +97,15 @@ class StoryVideoBuilder:
         text_path = workdir / f"scene_{index:03d}.txt"
         audio_path = workdir / f"scene_{index:03d}.wav"
         video_path = workdir / f"scene_{index:03d}.mp4"
-        text_path.write_text(heading + "\n\n" + text, encoding="utf-8")
-        subprocess.run(["espeak-ng", "-w", str(audio_path), spoken], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        wrapped="\n\n".join("\n".join(textwrap.wrap(paragraph, width=68, break_long_words=False, break_on_hyphens=False)) for paragraph in (heading + "\n\n" + text).split("\n\n"))
+        text_path.write_text(wrapped, encoding="utf-8")
+        piper_bin=shutil.which(os.environ.get("PIPER_BIN","piper")); piper_model=os.environ.get("PIPER_MODEL")
+        if piper_bin and piper_model and Path(piper_model).is_file():
+            subprocess.run([piper_bin,"--model",piper_model,"--output_file",str(audio_path)],input=spoken,text=True,check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        else:
+            subprocess.run(["espeak-ng","-w",str(audio_path),spoken],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         font = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
-        vf = f"drawtext=fontfile={font}:textfile={text_path}:fontcolor=white:fontsize= thirty:line_spacing=12:x=100:y=120:box=1:boxcolor=0x071321cc:boxborderw=24"
-        vf = vf.replace("fontsize= thirty", "fontsize=30")
+        vf = f"drawtext=fontfile={font}:textfile={text_path}:fontcolor=white:fontsize=30:line_spacing=12:x=100:y=120:box=1:boxcolor=0x071321cc:boxborderw=24"
         subprocess.run(
             ["ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=0x08111d:s=1280x720:r=30", "-i", str(audio_path), "-vf", vf, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(video_path)],
             check=True,

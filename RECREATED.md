@@ -45,3 +45,9 @@ Create a narrated story from the current world with the browser’s `CREATE VIDE
 python app.py --reset --autostart --workers 1 --goal-days 7 --create-video 7
 ```
 
+Video narration prefers Piper when `PIPER_BIN` and `PIPER_MODEL` are set. Example:
+
+```bash
+PIPER_BIN=/usr/local/bin/piper PIPER_MODEL=/path/to/voice.onnx python app.py --autostart
+```
+

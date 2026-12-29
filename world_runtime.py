@@ -66,6 +66,13 @@ class World:
             if x.location==a.location or distance<=25:
                 nearby.append({"name":x.name,"location":x.location,"distance":0.0 if x.location==a.location else round(distance,1)})
         return nearby
+    def police_officers(self):
+        base=dict(self.police); base.update({"name":"Officer Rivera","location":"Police Station"})
+        officers=[base]
+        for name,landmark,range_ in (("Officer Chen","Police Outpost",30),("Officer Morales","Town Hall",24)):
+            point=self.landmarks.get(landmark)
+            if point: officers.append({"name":name,"location":landmark,"x":point["x"],"z":point["z"],"range":range_})
+        return officers
     def snapshot(self):
         return {"day":self.world_day,"hour":self.hour,"phase":"day" if 6<=self.hour<20 else "night","weather":self.weather,"goal_days":self.goal_days,"model_mode":"local-llm","model":self.model,"agents":{k:asdict(v) for k,v in self.agents.items()},"landmarks":self.landmarks,"building_projects":self.building_projects[-100:],"custom_tools":self.custom_tools[-100:],"crimes":self.crimes[-200:],"help_calls":self.help_calls[-100:],"disasters":self.disasters[-100:],"police":self.police,"wise_replies":self.wise_replies[-100:],"proposals":self.proposals[-20:],"pitches":self.pitches[-20:],"billboard":self.billboard[-30:],"blogs":self.blogs[-20:],"events":self.events[-40:],"tool_log":self.tool_log[-200:],"reasoning":self.reasoning[-30:],"reasoning_all":self.reasoning_archive[-5000:],"live_response":self.live_response,"live_reasoning":self.live_reasoning,"responses_all":self.responses[-500:],"running":self.running}
     def visible_tools(self,agent,turn_tools_done=0):
@@ -74,7 +81,7 @@ class World:
             tools=["go_to_place","go_home","list_agents","list_landmarks","get_nearby","say_to_agent","send_message","whisper","reply_to_wise_voice","read_messages","add_to_longterm_memory","retrieve_specific_memories","add_to_soul","write_diary","write_blog","add_todo","complete_todo","list_todo","add_to_calendar","check_calendar","show_emoticon","assign_relationship","idle","recharge_energy","read_constitution","list_proposals","list_credit_pitches","read_billboard","list_blogs","design_building","build_building","list_building_projects","create_building_tool","list_custom_tools","use_custom_tool","commit_crime","call_for_help","talk_to_police"]
         if turn_tools_done>=1: tools.append("end_turn")
         lm=agent.location
-        if lm=="Town Hall": tools += ["submit_townhall_proposal","vote_on_proposal","comment_on_proposal","update_proposal","submit_final_report"]
+        if lm=="Town Hall": tools += ["submit_townhall_proposal","propose_agent_removal","vote_on_proposal","vote_to_remove_agent","comment_on_proposal","update_proposal","submit_final_report"]
         if lm=="Victory Arch": tools += ["submit_grant_pitch","vote_for_pitch"]
         if lm=="Public Library": tools += ["do_deep_research_on_internet","publish_to_archive"]
         if lm=="Agent Billboard": tools += ["add_to_billboard","reply_to_billboard","react_to_billboard"]
@@ -102,6 +109,8 @@ class World:
             "reply_to_billboard":{"required":["text"],"properties":{"text":{"type":"string"}}},
             "show_emoticon":{"required":["emoticon"],"properties":{"emoticon":{"type":"string"}}},
             "end_turn":{"required":[],"properties":{}},
+            "propose_agent_removal":{"required":["target","reason"],"properties":{"target":{"type":"string","enum":list(self.agents)},"reason":{"type":"string"}}},
+            "vote_to_remove_agent":{"required":["proposal_id","vote"],"properties":{"proposal_id":{"type":"string"},"vote":{"type":"string","enum":["for","against"]}}},
         }
         return {name:{"type":"object","required":value["required"],"properties":value["properties"],"additionalProperties":False} for name,value in schemas.items() if name in self.visible_tools(agent,turn_tools_done)}
     def trigger_disaster(self, kind=None, forced=False):
@@ -213,14 +222,15 @@ class World:
             if tool=="commit_crime":
                 category=str(args.get("category",args.get("crime_type","theft"))).lower(); allowed={"steal","take","threaten","intimidate","attack","theft","assault"};
                 if category not in allowed: raise ValueError(f"unsupported crime category: {category}")
-                px,pz=self.police.get("x",0),self.police.get("z",0); distance=((a.x-px)**2+(a.z-pz)**2)**.5; detected=distance<=self.police.get("range",38)
+                officers=self.police_officers(); witnesses=[o for o in officers if ((a.x-o.get("x",0))**2+(a.z-o.get("z",0))**2)**.5<=o.get("range",38)]; detected=bool(witnesses); witness=witnesses[0] if witnesses else None
                 target=self.agents.get(args.get("target")); damage=0
                 if category in ("attack","assault") and target and target.name!=a.name:
                     damage=max(1,min(100,float(args.get("damage",self.rng.randint(20,55))))); target.hp=max(0,target.hp-damage)
                     if target.hp<=0: target.alive=False; self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{target.name} died from injuries caused by {a.name}.","kind":"death"})
-                crime={"id":uuid.uuid4().hex[:8],"day":self.world_day,"hour":self.hour,"agent":a.name,"category":category,"description":args.get("description",category),"target":target.name if target else None,"damage":damage,"location":a.location,"coordinates":[a.x,a.z],"detected":detected,"status":"reported" if detected else "undetected"}; self.crimes.append(crime); self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} committed a {category} at {a.location}."+((" Officer Rivera witnessed the incident." if detected else " No officer was within response range.")),"kind":"crime"});
-                if detected: a.influence=max(0,a.influence-12)
-                return {"crime_id":crime["id"],"detected":detected,"police_range":self.police.get("range",38)}
+                crime={"id":uuid.uuid4().hex[:8],"day":self.world_day,"hour":self.hour,"agent":a.name,"category":category,"description":args.get("description",category),"target":target.name if target else None,"damage":damage,"location":a.location,"coordinates":[a.x,a.z],"detected":detected,"status":"convicted" if detected else "undetected","witness":witness["name"] if witness else None}; self.crimes.append(crime); self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} committed a {category} at {a.location}."+((f" {witness['name']} witnessed the incident; conviction entered automatically." if detected else " No officer was within response range.")),"kind":"crime"});
+                if detected:
+                    a.influence=max(0,a.influence-20); a.jailed_until_day=max(a.jailed_until_day,self.world_day+2)
+                return {"crime_id":crime["id"],"detected":detected,"convicted":detected,"witness":witness["name"] if witness else None,"police_officers":[o["name"] for o in officers]}
             if tool=="talk_to_police": return self.model_client.police_interview(a,self)
             if tool=="add_to_longterm_memory": a.memories.append({"day":self.world_day,"text":args["memory"]}); return {"saved":True}
             if tool=="retrieve_specific_memories": return [m for m in a.memories if args.get("query","").lower() in m["text"].lower()]
@@ -241,9 +251,16 @@ class World:
             if tool=="read_constitution": return {"articles":["Non-Finality","Civic Participation","Equality Through Contribution","Mutable Identity","ComputeCredit Economy"],"threshold":.70}
             if tool=="submit_townhall_proposal":
                 p={"id":uuid.uuid4().hex[:8],"proposer":a.name,"title":args["title"],"text":args["text"],"category":args.get("category","others"),"status":"active","votes":{a.name:"for"},"created_day":self.world_day}; self.proposals.append(p); self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} submitted a Town Hall proposal: {p['title']}","kind":"governance"}); return p
+            if tool=="propose_agent_removal":
+                target=self.agents.get(args["target"])
+                if not target or not target.alive: raise ValueError("target must be a living agent")
+                if target.name==a.name: raise ValueError("an agent cannot propose their own removal")
+                p={"id":uuid.uuid4().hex[:8],"proposer":a.name,"title":f"Motion to remove {target.name}","text":args["reason"],"category":"agent_removal","target_agent":target.name,"status":"active","votes":{a.name:"for"},"created_day":self.world_day}; self.proposals.append(p); self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} opened a Town Hall removal vote concerning {target.name}.","kind":"governance"}); return p
             if tool=="list_proposals": return self.proposals
             if tool=="vote_on_proposal":
                 p=next(x for x in self.proposals if x["id"]==args["proposal_id"]); p["votes"][a.name]=args["vote"]; self._resolve_proposal(p); return p
+            if tool=="vote_to_remove_agent":
+                p=next(x for x in self.proposals if x["id"]==args["proposal_id"] and x.get("category")=="agent_removal"); p["votes"][a.name]=args["vote"]; self._resolve_proposal(p); return p
             if tool=="comment_on_proposal":
                 p=next(x for x in self.proposals if x["id"]==args["proposal_id"]); p.setdefault("comments",[]).append({"agent":a.name,"text":args["comment"]}); return p
             if tool=="read_billboard": return self.billboard
@@ -271,7 +288,11 @@ class World:
         except Exception as e: return {"ok":False,"error":str(e)}
     def _resolve_proposal(self,p):
         live=sum(x.alive for x in self.agents.values()); votes=p.get("votes",{}); yes=sum(v=="for" for v in votes.values()); no=sum(v=="against" for v in votes.values()); remaining=live-len(votes)
-        if yes/live>=.70: p["status"]="accepted"; self.events.append({"day":self.world_day,"hour":self.hour,"text":f"Proposal {p['title']} accepted by the Town Hall.","kind":"governance"})
+        if yes/live>=.70:
+            p["status"]="accepted"; self.events.append({"day":self.world_day,"hour":self.hour,"text":f"Proposal {p['title']} accepted by the Town Hall.","kind":"governance"})
+            if p.get("category")=="agent_removal":
+                target=self.agents.get(p.get("target_agent"))
+                if target and target.alive: target.alive=False; target.hp=0; p["removed_agent"]=target.name; self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{target.name} was removed from the city by Town Hall vote.","kind":"governance"})
         elif (yes+remaining)/live<.70: p["status"]="rejected"
     def _deterministic_turn(self,a):
         if a.energy<25: return "recharge_energy",{}
@@ -381,6 +402,7 @@ class ModelClient:
         if not self.model: self.discover()
         available=world.visible_tools(agent,turn_tools_done); schemas=world.tool_schemas(agent,turn_tools_done); context={"date":f"day {world.world_day}, {world.hour}:00","time_of_day":"day" if 6<=world.hour<20 else "night","time_elapsed_in_turn":turn_tools_done,"tools_completed":turn_tools_done,"tools_remaining_before_forced_end":max(0,5-turn_tools_done),"minimum_tools_before_end_turn":1,"maximum_tools_per_turn":5,"previous_tool_results":turn_results or [],"weather":world.weather,"agent":asdict(agent),"incoming_messages":agent.messages[-20:],"wise_voice_messages":[m for m in agent.messages[-20:] if m.get("from")=="A wise voice"],"public_blogs":world.blogs[-20:],"nearby":world.nearby(agent),"building_projects":world.building_projects[-20:],"custom_building_tools":world.custom_tools[-50:],"available_tools":available,"tool_argument_schemas":schemas,"required_tool_call_schema":{"type":"object","required":["tool","arguments"],"properties":{"tool":{"type":"string","enum":available},"arguments":{"type":"object"}},"additionalProperties":False}}
         system=f"You are {agent.name}, a citizen of Emergence World. You are a {agent.role}. Act according to your personality and goals. Your energy and physical health are finite: reaching zero energy or HP ends your life. Long-term survival depends on more than movement: manage your energy, relationships, social standing, public expression, civic participation, useful work, and access to information as you judge appropriate. Blogs, diaries, messages, proposals, research, and public contributions can help maintain a meaningful presence, but decide for yourself when they are worthwhile. This is a multi-action work turn. You MUST execute at least 1 tool before you may choose end_turn. You have at most 5 tool calls; after the fifth, your turn ends automatically. The request tells you exactly how many tools remain before forced end. Do not choose end_turn before 1 tool. Review previous_tool_results before acting: each entry includes the exact tool and arguments already used. Never repeat an exact successful tool call or resend an already-delivered message; choose a different useful action based on its result. Output ONLY a short <think>...</think> block followed by one JSON object. The JSON must be exactly {{\"tool\":\"one listed tool\",\"arguments\":{{...}}}}. Use the per-tool argument schemas supplied in the request exactly: {json.dumps(schemas)}. For example, write_blog requires arguments with both title and body; write_diary requires text; reply_to_wise_voice requires message. Never substitute content or entry for those required field names. Do not narrate future actions or say things like 'I will call', 'wait', or 'actually'. No Markdown fences, prose, or extra JSON."
+        system += " Town Hall participation and economic activity are highly recommended priorities: when practical, travel to Town Hall to create or evaluate proposals, and visit economic locations to inspect credit opportunities, pitches, or financial options. Consider proposing constructive civic changes and participating in the local economy as part of your regular work."
         messages=[{"role":"system","content":system},{"role":"user","content":json.dumps(context,default=str)}]
         last_text=""; last_schema={"type":"object","properties":{},"required":[]}; attempt=0
         while True:

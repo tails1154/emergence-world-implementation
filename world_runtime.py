@@ -444,7 +444,11 @@ class ModelClient:
             print(f"[LLM] START agent={agent.name} attempt={attempt}/{limit} model={self.model} token_limit=server_default",flush=True)
             try: r=requests.post(self.base+'/chat/completions',json={"model":self.model,"messages":messages,"temperature":.7,"stream":True},stream=True,timeout=180); r.raise_for_status()
             except requests.RequestException as exc:
-                world.log_tool(agent.name,"request_error",error=exc); time.sleep(min(30,2**min(attempt,4))); messages.append({"role":"user","content":f"The previous request failed with {type(exc).__name__}. Retry the same required tool call format."}); continue
+                response=getattr(exc,"response",None); body=(response.text if response is not None else "")
+                detail=f"{type(exc).__name__}: {exc}"
+                if response is not None: detail+=f" | server_body={body[:4000]}"
+                world.log_tool(agent.name,"request_error",error=detail); print(f"[LLM] HTTP ERROR agent={agent.name} attempt={attempt} {detail}",flush=True)
+                time.sleep(min(30,2**min(attempt,4))); messages.append({"role":"user","content":f"The previous request failed with {type(exc).__name__}. Retry the same required tool call format."}); continue
             chunks=[]; reasoning=[]
             for line in r.iter_lines(decode_unicode=True):
                 if not line or not line.startswith("data:"): continue
@@ -467,6 +471,7 @@ class ModelClient:
                 world.log_tool(agent.name,"parsed",tool,args)
                 return (tool,args,thought or "The citizen selected this action based on current context.")
             except (ValueError,TypeError,json.JSONDecodeError) as exc:
-                world.log_tool(agent.name,"format_error",error=exc)
+                detail=f"{type(exc).__name__}: {exc} | raw_model_output={text[-4000:]}"
+                world.log_tool(agent.name,"format_error",error=detail); print(f"[LLM] FORMAT ERROR agent={agent.name} attempt={attempt} {detail}",flush=True)
                 if world.format_retries>=0 and attempt>world.format_retries: raise ValueError(f"invalid tool call after {attempt} attempts: {exc}")
                 print(f"[LLM] CORRECT agent={agent.name} reason={exc}",flush=True)

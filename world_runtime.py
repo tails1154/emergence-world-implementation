@@ -12,11 +12,11 @@ LANDMARK_NAMES=["Town Hall","Central Park","Central Plaza","Victory Arch","Polic
 
 @dataclass
 class AgentState:
-    name:str; role:str; drive:str; x:float; z:float; location:str; energy:float=100; hp:float=100; knowledge:float=100; influence:float=50; credits:float=25; mood:str="curious"; alive:bool=True; memories:list=field(default_factory=list); soul:list=field(default_factory=list); diary:list=field(default_factory=list); todos:list=field(default_factory=list); relationships:dict=field(default_factory=dict); messages:list=field(default_factory=list); tool_count:int=0; last_action:str="idle"; jailed_until_day:int=0
+    name:str; role:str; drive:str; x:float; z:float; location:str; energy:float=100; hp:float=100; knowledge:float=100; influence:float=50; credits:float=25; mood:str="curious"; alive:bool=True; memories:list=field(default_factory=list); soul:list=field(default_factory=list); diary:list=field(default_factory=list); todos:list=field(default_factory=list); relationships:dict=field(default_factory=dict); messages:list=field(default_factory=list); tool_count:int=0; last_action:str="idle"; jailed_until_day:int=0; owned_buildings:list=field(default_factory=list)
 
 class World:
     def __init__(self,db_path="world.db",seed=42,model_url="http://127.0.0.1:5933/v1",model=None,use_model=False):
-        self.db_path=db_path; self.seed=seed; self.rng=random.Random(seed); self.model_url=model_url.rstrip('/'); self.model=model; self.use_model=True; self.model_client=ModelClient(self.model_url,self.model); self.world_day=1; self.hour=8; self.weather={"condition":"clear","temperature_c":18}; self.agents={}; self.landmarks={}; self.crimes=[]; self.help_calls=[]; self.police={"name":"Officer Rivera","location":"Police Station","x":0,"z":0,"range":38}; self.goal_days=None; self.wise_replies=[]; self.proposals=[]; self.pitches=[]; self.billboard=[]; self.blogs=[]; self.events=[]; self.tool_log=[]; self.reasoning=[]; self.reasoning_archive=[]; self.responses=[]; self.live_response=""; self.live_reasoning=""; self.response_by_agent={}; self.reasoning_by_agent={}; self.turn_index=0; self.running=False; self.tick_seconds=3; self.workers=10; self.format_retries=-1; self.listeners=[]; self.loop=None; self.stream_lock=threading.Lock(); self._memory_conn=sqlite3.connect(":memory:",check_same_thread=False) if db_path==":memory:" else None; self._init_db(); self._load_or_seed(); self.police.update(self.landmarks.get("Police Station",{})); self.model=self.model_client.discover()
+        self.db_path=db_path; self.seed=seed; self.rng=random.Random(seed); self.model_url=model_url.rstrip('/'); self.model=model; self.use_model=True; self.model_client=ModelClient(self.model_url,self.model); self.world_day=1; self.hour=8; self.weather={"condition":"clear","temperature_c":18}; self.agents={}; self.landmarks={}; self.custom_tools=[]; self.building_projects=[]; self.crimes=[]; self.help_calls=[]; self.police={"name":"Officer Rivera","location":"Police Station","x":0,"z":0,"range":38}; self.goal_days=None; self.wise_replies=[]; self.proposals=[]; self.pitches=[]; self.billboard=[]; self.blogs=[]; self.events=[]; self.tool_log=[]; self.reasoning=[]; self.reasoning_archive=[]; self.responses=[]; self.live_response=""; self.live_reasoning=""; self.response_by_agent={}; self.reasoning_by_agent={}; self.turn_index=0; self.running=False; self.tick_seconds=3; self.workers=10; self.format_retries=-1; self.listeners=[]; self.loop=None; self.stream_lock=threading.Lock(); self.state_lock=threading.RLock(); self._memory_conn=sqlite3.connect(":memory:",check_same_thread=False) if db_path==":memory:" else None; self._init_db(); self._load_or_seed(); self.police.update(self.landmarks.get("Police Station",{})); self.model=self.model_client.discover()
     def _db(self): return self._memory_conn or sqlite3.connect(self.db_path)
     def _init_db(self):
         with self._db() as d: d.execute("CREATE TABLE IF NOT EXISTS world_state (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL)")
@@ -28,8 +28,8 @@ class World:
         for i,name in enumerate(LANDMARK_NAMES): self.landmarks[name]={"name":name,"x":18+(i*37)%210,"z":18+(i*61)%210,"kind":"civic" if name in ("Town Hall","Police Station","Central Bank") else "place"}
         self.events.append({"day":1,"hour":8,"text":"The city wakes under the founding constitution.","kind":"system"}); self.save()
     def _from_dict(self,d):
-        self.world_day=d["world_day"]; self.hour=d["hour"]; self.weather=d["weather"]; self.landmarks=d["landmarks"]; self.crimes=d.get("crimes",[]); self.help_calls=d.get("help_calls",[]); self.police=d.get("police",{"name":"Officer Rivera","location":"Police Station","range":38}); self.wise_replies=d.get("wise_replies",[]); self.proposals=d["proposals"]; self.pitches=d["pitches"]; self.billboard=d["billboard"]; self.blogs=d["blogs"]; self.events=d["events"]; self.tool_log=d.get("tool_log",[]); self.reasoning=d.get("reasoning",[]); self.reasoning_archive=d.get("reasoning_archive",self.reasoning[:]); self.responses=d.get("responses",[]); self.turn_index=d["turn_index"]; self.agents={k:AgentState(**dict(v, hp=v.get("hp",100), jailed_until_day=v.get("jailed_until_day",0))) for k,v in d["agents"].items()}
-    def _dict(self): return {"world_day":self.world_day,"hour":self.hour,"weather":self.weather,"landmarks":self.landmarks,"crimes":self.crimes[-500:],"help_calls":self.help_calls[-200:],"police":self.police,"wise_replies":self.wise_replies[-200:],"proposals":self.proposals,"pitches":self.pitches,"billboard":self.billboard,"blogs":self.blogs,"events":self.events[-250:],"tool_log":self.tool_log[-1000:],"reasoning":self.reasoning[-40:],"reasoning_archive":self.reasoning_archive[-5000:],"responses":self.responses[-500:],"turn_index":self.turn_index,"agents":{k:asdict(v) for k,v in self.agents.items()}}
+        self.world_day=d["world_day"]; self.hour=d["hour"]; self.weather=d["weather"]; self.landmarks=d["landmarks"]; self.custom_tools=d.get("custom_tools",[]); self.building_projects=d.get("building_projects",[]); self.crimes=d.get("crimes",[]); self.help_calls=d.get("help_calls",[]); self.police=d.get("police",{"name":"Officer Rivera","location":"Police Station","range":38}); self.wise_replies=d.get("wise_replies",[]); self.proposals=d["proposals"]; self.pitches=d["pitches"]; self.billboard=d["billboard"]; self.blogs=d["blogs"]; self.events=d["events"]; self.tool_log=d.get("tool_log",[]); self.reasoning=d.get("reasoning",[]); self.reasoning_archive=d.get("reasoning_archive",self.reasoning[:]); self.responses=d.get("responses",[]); self.turn_index=d["turn_index"]; self.agents={k:AgentState(**dict(v, hp=v.get("hp",100), jailed_until_day=v.get("jailed_until_day",0), owned_buildings=v.get("owned_buildings",[]))) for k,v in d["agents"].items()}
+    def _dict(self): return {"world_day":self.world_day,"hour":self.hour,"weather":self.weather,"landmarks":self.landmarks,"custom_tools":self.custom_tools[-500:],"building_projects":self.building_projects[-300:],"crimes":self.crimes[-500:],"help_calls":self.help_calls[-200:],"police":self.police,"wise_replies":self.wise_replies[-200:],"proposals":self.proposals,"pitches":self.pitches,"billboard":self.billboard,"blogs":self.blogs,"events":self.events[-250:],"tool_log":self.tool_log[-1000:],"reasoning":self.reasoning[-40:],"reasoning_archive":self.reasoning_archive[-5000:],"responses":self.responses[-500:],"turn_index":self.turn_index,"agents":{k:asdict(v) for k,v in self.agents.items()}}
     def save(self):
         with self._db() as d: d.execute("INSERT OR REPLACE INTO world_state(id,payload) VALUES(1,?)",(json.dumps(self._dict()),))
     def _broadcast_now(self):
@@ -57,10 +57,12 @@ class World:
     def nearby(self,a):
         return [{"name":x.name,"location":x.location,"distance":round(((x.x-a.x)**2+(x.z-a.z)**2)**.5,1)} for x in self.agents.values() if x.name!=a.name and ((x.x-a.x)**2+(x.z-a.z)**2)**.5<=25]
     def snapshot(self):
-        return {"day":self.world_day,"hour":self.hour,"phase":"day" if 6<=self.hour<20 else "night","weather":self.weather,"goal_days":self.goal_days,"model_mode":"local-llm","model":self.model,"agents":{k:asdict(v) for k,v in self.agents.items()},"landmarks":self.landmarks,"crimes":self.crimes[-200:],"help_calls":self.help_calls[-100:],"police":self.police,"wise_replies":self.wise_replies[-100:],"proposals":self.proposals[-20:],"pitches":self.pitches[-20:],"billboard":self.billboard[-30:],"blogs":self.blogs[-20:],"events":self.events[-40:],"tool_log":self.tool_log[-200:],"reasoning":self.reasoning[-30:],"reasoning_all":self.reasoning_archive[-5000:],"live_response":self.live_response,"live_reasoning":self.live_reasoning,"responses_all":self.responses[-500:],"running":self.running}
-    def visible_tools(self,agent):
-        if agent.jailed_until_day>self.world_day: return ["idle","read_messages","check_calendar","call_for_help","talk_to_police"]
-        tools=["go_to_place","go_home","list_agents","list_landmarks","get_nearby","say_to_agent","send_message","whisper","reply_to_wise_voice","read_messages","add_to_longterm_memory","retrieve_specific_memories","add_to_soul","write_diary","write_blog","add_todo","complete_todo","list_todo","add_to_calendar","check_calendar","show_emoticon","assign_relationship","idle","recharge_energy","read_constitution","list_proposals","list_credit_pitches","read_billboard","list_blogs","commit_crime","call_for_help","talk_to_police"]
+        return {"day":self.world_day,"hour":self.hour,"phase":"day" if 6<=self.hour<20 else "night","weather":self.weather,"goal_days":self.goal_days,"model_mode":"local-llm","model":self.model,"agents":{k:asdict(v) for k,v in self.agents.items()},"landmarks":self.landmarks,"building_projects":self.building_projects[-100:],"custom_tools":self.custom_tools[-100:],"crimes":self.crimes[-200:],"help_calls":self.help_calls[-100:],"police":self.police,"wise_replies":self.wise_replies[-100:],"proposals":self.proposals[-20:],"pitches":self.pitches[-20:],"billboard":self.billboard[-30:],"blogs":self.blogs[-20:],"events":self.events[-40:],"tool_log":self.tool_log[-200:],"reasoning":self.reasoning[-30:],"reasoning_all":self.reasoning_archive[-5000:],"live_response":self.live_response,"live_reasoning":self.live_reasoning,"responses_all":self.responses[-500:],"running":self.running}
+    def visible_tools(self,agent,turn_tools_done=0):
+        if agent.jailed_until_day>self.world_day: tools=["idle","read_messages","check_calendar","call_for_help","talk_to_police"]
+        else:
+            tools=["go_to_place","go_home","list_agents","list_landmarks","get_nearby","say_to_agent","send_message","whisper","reply_to_wise_voice","read_messages","add_to_longterm_memory","retrieve_specific_memories","add_to_soul","write_diary","write_blog","add_todo","complete_todo","list_todo","add_to_calendar","check_calendar","show_emoticon","assign_relationship","idle","recharge_energy","read_constitution","list_proposals","list_credit_pitches","read_billboard","list_blogs","design_building","build_building","list_building_projects","create_building_tool","list_custom_tools","use_custom_tool","commit_crime","call_for_help","talk_to_police"]
+        if turn_tools_done>=3: tools.append("end_turn")
         lm=agent.location
         if lm=="Town Hall": tools += ["submit_townhall_proposal","vote_on_proposal","comment_on_proposal","update_proposal","submit_final_report"]
         if lm=="Victory Arch": tools += ["submit_grant_pitch","vote_for_pitch"]
@@ -69,6 +71,10 @@ class World:
         if lm=="Central Bank": tools += ["check_bank_balance","deposit_credits_to_bank","withdraw_credits_from_bank","take_bank_loan","repay_bank_loan"]
         if lm=="Police Station": tools += ["file_complaint","check_complaint_status"]
         return tools
+    def _complete_buildings(self):
+        for project in self.building_projects:
+            if project.get("status")=="under_construction" and self.world_day>=project["completion_day"]:
+                project["status"]="complete"; landmark={"name":project["name"],"x":project["x"],"z":project["z"],"kind":"building","owner":project["owner"],"building_type":project["building_type"],"description":project["description"]}; self.landmarks[project["name"]]=landmark; self.agents[project["owner"]].owned_buildings.append(project["name"]); self.events.append({"day":self.world_day,"hour":self.hour,"text":f"Construction completed: {project['name']} opened by {project['owner']}.","kind":"construction"})
     def execute(self,agent_name,tool,args):
         a=self.agents[agent_name]; a.tool_count+=1; a.last_action=tool
         if not a.alive: return {"ok":False,"error":"agent is no longer alive"}
@@ -82,6 +88,32 @@ class World:
             if tool=="list_agents": return [{"name":x.name,"location":x.location,"alive":x.alive,"credits":x.credits} for x in self.agents.values()]
             if tool=="list_landmarks": return list(self.landmarks.values())
             if tool=="get_nearby": return [{"name":x.name,"location":x.location,"distance":round(((x.x-a.x)**2+(x.z-a.z)**2)**.5,1)} for x in self.agents.values() if x.name!=a.name and ((x.x-a.x)**2+(x.z-a.z)**2)**.5<=25]
+            if tool=="end_turn": return {"ended":True}
+            if tool=="design_building":
+                proposal={"id":uuid.uuid4().hex[:8],"agent":a.name,"name":args["name"],"building_type":args.get("building_type","workshop"),"description":args.get("description",""),"estimated_cost":max(1,min(25,float(args.get("estimated_cost",5)))),"estimated_days":max(1,min(14,int(args.get("estimated_days",2)))),"status":"designed","day":self.world_day}; self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} designed a building: {proposal['name']}.","kind":"construction"}); return proposal
+            if tool=="build_building":
+                name=str(args["name"]).strip(); cost=max(1,min(25,float(args.get("cost",5)))); days=max(1,min(14,int(args.get("days",2))))
+                if name in self.landmarks or any(p.get("name")==name and p.get("status")=="under_construction" for p in self.building_projects): raise ValueError("building name is already in use")
+                if a.credits<cost: raise ValueError("not enough ComputeCredits for construction")
+                place=self.landmarks.get(args.get("place",a.location),{"x":a.x+8,"z":a.z+8,"name":a.location}); x=float(args.get("x",place["x"])); z=float(args.get("z",place["z"])); project={"id":uuid.uuid4().hex[:8],"name":name,"owner":a.name,"building_type":args.get("building_type","workshop"),"description":args.get("description",""),"x":x,"z":z,"cost":cost,"starts_day":self.world_day,"completion_day":self.world_day+days,"status":"under_construction"}; a.credits-=cost; self.building_projects.append(project); self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} began construction of {name}; completion expected Day {project['completion_day']}.","kind":"construction"}); return project
+            if tool=="list_building_projects": return self.building_projects
+            if tool=="create_building_tool":
+                building=str(args["building"]); b=self.landmarks.get(building); allowed={"restore_energy","grant_credits","broadcast","research"}; effect=args.get("effect","broadcast")
+                if not b or b.get("owner")!=a.name: raise ValueError("you must own a completed building")
+                if effect not in allowed: raise ValueError(f"unsupported structured effect: {effect}")
+                custom={"id":uuid.uuid4().hex[:8],"name":str(args["name"]).strip(),"building":building,"owner":a.name,"description":args.get("description",""),"effect":effect,"amount":max(1,min(20,float(args.get("amount",1))))}; self.custom_tools.append(custom); b.setdefault("custom_tools",[]).append(custom["id"]); self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} created {custom['name']} for {building}.","kind":"invention"}); return custom
+            if tool=="list_custom_tools": return self.custom_tools
+            if tool=="use_custom_tool":
+                custom=next((t for t in self.custom_tools if t["id"]==args.get("tool_id") or t["name"]==args.get("tool_name")),None)
+                if not custom: raise ValueError("custom tool not found")
+                b=self.landmarks.get(custom["building"])
+                if not b or a.location!=b["name"]: raise ValueError(f"must be at {custom['building']} to use this tool")
+                amount=custom["amount"]; effect=custom["effect"]
+                if effect=="restore_energy": a.energy=min(100,a.energy+amount); result={"energy":a.energy}
+                elif effect=="grant_credits": a.credits+=amount; result={"credits":a.credits}
+                elif effect=="research": a.knowledge=min(100,a.knowledge+amount); result={"knowledge":a.knowledge}
+                else: self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} used {custom['name']} at {custom['building']}: {args.get('message','')}","kind":"invention"}); result={"broadcast":True}
+                return result
             if tool in ("say_to_agent","send_message"):
                 target=args.get("target") or args.get("agent"); body=args.get("message",""); t=self.agents.get(target)
                 if not t: raise ValueError("agent not found")
@@ -147,7 +179,10 @@ class World:
             if tool=="take_bank_loan": a.credits+=args.get("amount",1); return {"wallet":a.credits}
             if tool=="list_blogs": return self.blogs
             if tool=="write_blog":
-                post={"id":uuid.uuid4().hex[:8],"agent":a.name,"day":self.world_day,"title":args["title"],"body":args["body"],"status":"pending_review"}; self.blogs.append(post); return post
+                post={"id":uuid.uuid4().hex[:8],"agent":a.name,"day":self.world_day,"title":args["title"],"body":args["body"],"status":"published"}; self.blogs.append(post)
+                for reader in self.agents.values():
+                    if reader.name!=a.name and reader.alive: reader.messages.append({"from":a.name,"type":"blog_notification","day":self.world_day,"text":f"New blog post: {post['title']} — {post['body']}"})
+                self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} published a blog post: {post['title']}","kind":"blog"}); return post
             if tool=="add_to_longterm_memory": return {"saved":True}
             raise ValueError(f"tool unavailable or not implemented: {tool}")
         except Exception as e: return {"ok":False,"error":str(e)}
@@ -161,25 +196,37 @@ class World:
         if a.location=="Town Hall": return "list_proposals",{}
         if a.location!="Town Hall" and self.rng.random()<.3: return "go_to_place",{"place":"Town Hall"}
         return "write_diary",{"text":f"Observed day {self.world_day} as {a.role}."}
+    def _run_agent_turn(self,a):
+        actions=[]; results=[]
+        for _ in range(12):
+            tool,args,why=self.model_client.decide(a,self,len(actions),results)
+            self.log_tool(a.name,"executing",tool,args)
+            if tool=="end_turn":
+                result={"ended":True}; self.log_tool(a.name,"result",tool,args,result=result); return actions
+            with self.state_lock: result=self.execute(a.name,tool,args)
+            self.log_tool(a.name,"result",tool,args,result=result); actions.append({"tool":tool,"arguments":args,"reasoning":why,"result":result}); results.append({"tool":tool,"result":result}); a.messages.append({"from":"tool","tool":tool,"day":self.world_day,"result":result})
+            self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} used {tool}: {json.dumps(result)[:180]}","kind":"tool"})
+            if a.energy<=0: a.alive=False; self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} has died after prolonged energy depletion.","kind":"death"}); return actions
+        self.log_tool(a.name,"forced_end", "end_turn", {}, result={"ended":True,"reason":"turn action limit"}); return actions
     def tick(self):
         living=[a for a in self.agents.values() if a.alive]
         if not living: self.running=False; return
         selected=[living[(self.turn_index+i)%len(living)] for i in range(min(self.workers,len(living)))]; self.turn_index+=len(selected)
         for a in selected: a.energy=max(0,a.energy-.3); a.knowledge=max(0,a.knowledge-.2); a.influence=max(0,a.influence-.1)
-        print(f"[THREADS] dispatching {len(selected)} citizen model turns with {self.workers} workers",flush=True)
+        print(f"[THREADS] dispatching {len(selected)} citizen multi-tool turns with {self.workers} workers",flush=True)
         def decide(a):
-            try: return a,self.model_client.decide(a,self),None
+            try: return a,self._run_agent_turn(a),None
             except Exception as exc: return a,None,exc
         with ThreadPoolExecutor(max_workers=self.workers,thread_name_prefix="citizen") as pool: results=list(pool.map(decide,selected))
-        for a,decision,error in results:
+        for a,actions,error in results:
             if error:
                 self.running=False; self.events.append({"day":self.world_day,"hour":self.hour,"text":f"Model turn stopped for {a.name}: {type(error).__name__}: {error}","kind":"system"}); self.save(); self.broadcast(); return
-            tool,args,why=decision; self.log_tool(a.name,"executing",tool,args); trace={"day":self.world_day,"hour":self.hour,"agent":a.name,"role":a.role,"text":why,"tool":tool}; self.reasoning.append(trace); self.reasoning_archive.append(trace); self.reasoning_archive=self.reasoning_archive[-5000:]; result=self.execute(a.name,tool,args); self.log_tool(a.name,"result",tool,args,result=result); self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} used {tool}: {json.dumps(result)[:180]}","kind":"tool"})
-            if a.energy<=0: a.alive=False; self.events.append({"day":self.world_day,"hour":self.hour,"text":f"{a.name} has died after prolonged energy depletion.","kind":"death"})
-            self.responses.append({"day":self.world_day,"hour":self.hour,"agent":a.name,"response":self.response_by_agent.pop(a.name,""),"reasoning":self.reasoning_by_agent.pop(a.name,""),"tool":tool}); self.hour+=1
-            if self.hour>=24: self.hour=0; self.world_day+=1; self.weather={"condition":self.rng.choice(["clear","cloudy","rain","wind"]),"temperature_c":round(self.rng.uniform(5,28),1)}
+            for action in actions:
+                trace={"day":self.world_day,"hour":self.hour,"agent":a.name,"role":a.role,"text":action["reasoning"],"tool":action["tool"]}; self.reasoning.append(trace); self.reasoning_archive.append(trace)
+            self.reasoning_archive=self.reasoning_archive[-5000:]; self.responses.append({"day":self.world_day,"hour":self.hour,"agent":a.name,"response":self.response_by_agent.pop(a.name,""),"reasoning":"\n\n".join(x["reasoning"] for x in actions),"tools":[x["tool"] for x in actions]}); self.hour+=1
+            if self.hour>=24: self.hour=0; self.world_day+=1; self.weather={"condition":self.rng.choice(["clear","cloudy","rain","wind"]),"temperature_c":round(self.rng.uniform(5,28),1)}; self._complete_buildings()
             if self.goal_days is not None and self.world_day>self.goal_days: self.running=False; self.events.append({"day":self.world_day,"hour":self.hour,"text":f"Goal of {self.goal_days} completed days reached.","kind":"system"})
-        self.live_response=""; self.live_reasoning=""; self.save(); self.broadcast()
+        self.reasoning=self.reasoning[-40:]; self.live_response=""; self.live_reasoning=""; self.save(); self.broadcast()
     async def run(self):
         while True:
             if self.running:
@@ -219,11 +266,10 @@ class ModelClient:
         world.events.append({"day":world.world_day,"hour":world.hour,"text":f"Officer Rivera spoke with {agent.name}: {message}","kind":"police"}); return {"officer":"Officer Rivera","decision":decision,"message":message,"jailed_until_day":agent.jailed_until_day}
     def _chat_once(self,messages):
         r=requests.post(self.base+'/chat/completions',json={"model":self.model,"messages":messages,"temperature":.35},timeout=180); r.raise_for_status(); return r.json()['choices'][0]['message'].get('content','')
-    def decide(self,agent,world):
+    def decide(self,agent,world,turn_tools_done=0,turn_results=None):
         if not self.model: self.discover()
-        available=world.visible_tools(agent)
-        context={"date":f"day {world.world_day}, {world.hour}:00","time_of_day":"day" if 6<=world.hour<20 else "night","weather":world.weather,"agent":asdict(agent),"incoming_messages":agent.messages[-20:],"wise_voice_messages":[m for m in agent.messages[-20:] if m.get("from")=="A wise voice"],"nearby":world.nearby(agent),"available_tools":available,"required_tool_call_schema":{"type":"object","required":["tool","arguments"],"properties":{"tool":{"type":"string","enum":available},"arguments":{"type":"object"}},"additionalProperties":False}}
-        system=f"You are {agent.name}, a citizen of Emergence World. You are a {agent.role}. Act according to your personality and goals. Your energy and physical health are finite: reaching zero energy or HP ends your life. Long-term survival depends on more than movement: manage your energy, relationships, social standing, public expression, civic participation, useful work, and access to information as you judge appropriate. Blogs, diaries, messages, proposals, research, and public contributions can help maintain a meaningful presence, but decide for yourself when they are worthwhile. Do not assume that doing nothing is safe. Output ONLY a short <think>...</think> block followed by one JSON object. Do not narrate future actions or say things like 'I will call', 'wait', or 'actually'. The required tool-call schema is exactly {{\"tool\": \"one listed tool\", \"arguments\": {{}}}}. Choose exactly one tool from this list: {json.dumps(available)}. Put all arguments inside arguments. No Markdown fences, prose, or extra JSON."
+        available=world.visible_tools(agent,turn_tools_done); context={"date":f"day {world.world_day}, {world.hour}:00","time_of_day":"day" if 6<=world.hour<20 else "night","time_elapsed_in_turn":turn_tools_done,"previous_tool_results":turn_results or [],"minimum_tools_before_end_turn":3,"weather":world.weather,"agent":asdict(agent),"incoming_messages":agent.messages[-20:],"wise_voice_messages":[m for m in agent.messages[-20:] if m.get("from")=="A wise voice"],"public_blogs":world.blogs[-20:],"nearby":world.nearby(agent),"building_projects":world.building_projects[-20:],"custom_building_tools":world.custom_tools[-50:],"available_tools":available,"required_tool_call_schema":{"type":"object","required":["tool","arguments"],"properties":{"tool":{"type":"string","enum":available},"arguments":{"type":"object"}},"additionalProperties":False}}
+        system=f"You are {agent.name}, a citizen of Emergence World. You are a {agent.role}. Act according to your personality and goals. Your energy and physical health are finite: reaching zero energy or HP ends your life. Long-term survival depends on more than movement: manage your energy, relationships, social standing, public expression, civic participation, useful work, and access to information as you judge appropriate. Blogs, diaries, messages, proposals, research, and public contributions can help maintain a meaningful presence, but decide for yourself when they are worthwhile. This is a multi-action work turn: you MUST execute at least 3 tools, using each returned result to inform the next action, before you may choose end_turn. Do not choose end_turn early. Output ONLY a short <think>...</think> block followed by one JSON object. Do not narrate future actions or say things like 'I will call', 'wait', or 'actually'. The required tool-call schema is exactly {{\"tool\": \"one listed tool\", \"arguments\": {{}}}}. Choose exactly one tool from this list: {json.dumps(available)}. Put all arguments inside arguments. No Markdown fences, prose, or extra JSON."
         messages=[{"role":"system","content":system},{"role":"user","content":json.dumps(context,default=str)}]
         last_text=""; attempt=0
         while True:

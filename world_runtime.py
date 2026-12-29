@@ -47,8 +47,10 @@ class World:
         else: self._broadcast_now()
     def stream_model_text(self,agent,kind,text):
         with self.stream_lock:
-            if kind=="reasoning": self.live_reasoning+=text; self.reasoning_by_agent[agent]=self.reasoning_by_agent.get(agent,"")+text
-            else: self.live_response+=text; self.response_by_agent[agent]=self.response_by_agent.get(agent,"")+text
+            if not hasattr(self,"live_response_by_agent"): self.live_response_by_agent={}
+            if not hasattr(self,"live_reasoning_by_agent"): self.live_reasoning_by_agent={}
+            if kind=="reasoning": self.live_reasoning+=text; self.live_reasoning_by_agent[agent]=self.live_reasoning_by_agent.get(agent,"")+text; self.reasoning_by_agent[agent]=self.reasoning_by_agent.get(agent,"")+text
+            else: self.live_response+=text; self.live_response_by_agent[agent]=self.live_response_by_agent.get(agent,"")+text; self.response_by_agent[agent]=self.response_by_agent.get(agent,"")+text
         self.broadcast()
     def log_tool(self,agent,stage,tool=None,args=None,result=None,error=None):
         entry={"day":self.world_day,"hour":self.hour,"agent":agent,"stage":stage,"tool":tool,"arguments":args or {}}
@@ -74,7 +76,7 @@ class World:
             if point: officers.append({"name":name,"location":landmark,"x":point["x"],"z":point["z"],"range":range_})
         return officers
     def snapshot(self):
-        return {"day":self.world_day,"hour":self.hour,"phase":"day" if 6<=self.hour<20 else "night","weather":self.weather,"goal_days":self.goal_days,"model_mode":"local-llm","model":self.model,"agents":{k:asdict(v) for k,v in self.agents.items()},"landmarks":self.landmarks,"building_projects":self.building_projects[-100:],"custom_tools":self.custom_tools[-100:],"crimes":self.crimes[-200:],"help_calls":self.help_calls[-100:],"disasters":self.disasters[-100:],"police":self.police,"wise_replies":self.wise_replies[-100:],"proposals":self.proposals[-20:],"pitches":self.pitches[-20:],"billboard":self.billboard[-30:],"blogs":self.blogs[-20:],"events":self.events[-40:],"tool_log":self.tool_log[-200:],"reasoning":self.reasoning[-30:],"reasoning_all":self.reasoning_archive[-5000:],"live_response":self.live_response,"live_reasoning":self.live_reasoning,"responses_all":self.responses[-500:],"running":self.running}
+        return {"day":self.world_day,"hour":self.hour,"phase":"day" if 6<=self.hour<20 else "night","weather":self.weather,"goal_days":self.goal_days,"model_mode":"local-llm","model":self.model,"agents":{k:asdict(v) for k,v in self.agents.items()},"landmarks":self.landmarks,"building_projects":self.building_projects[-100:],"custom_tools":self.custom_tools[-100:],"crimes":self.crimes[-200:],"help_calls":self.help_calls[-100:],"disasters":self.disasters[-100:],"police":self.police,"wise_replies":self.wise_replies[-100:],"proposals":self.proposals[-20:],"pitches":self.pitches[-20:],"billboard":self.billboard[-30:],"blogs":self.blogs[-20:],"events":self.events[-40:],"tool_log":self.tool_log[-200:],"reasoning":self.reasoning[-30:],"reasoning_all":self.reasoning_archive[-5000:],"live_response":self.live_response,"live_reasoning":self.live_reasoning,"live_response_by_agent":getattr(self,"live_response_by_agent",{}),"live_reasoning_by_agent":getattr(self,"live_reasoning_by_agent",{}),"responses_all":self.responses[-500:],"running":self.running}
     def visible_tools(self,agent,turn_tools_done=0):
         if agent.jailed_until_day>self.world_day: tools=["idle","read_messages","check_calendar","call_for_help","talk_to_police"]
         else:
@@ -374,7 +376,7 @@ class World:
                 self.hour=0; self.world_day+=1; self.weather={"condition":self.rng.choice(["clear","cloudy","rain","wind"]),"temperature_c":round(self.rng.uniform(5,28),1)}; self._expire_proposals(); self._complete_buildings()
                 if self.rng.random()<0.025: self.trigger_disaster()
             if self.goal_days is not None and self.world_day>self.goal_days: self.running=False; self.events.append({"day":self.world_day,"hour":self.hour,"text":f"Goal of {self.goal_days} completed days reached.","kind":"system"})
-        self.reasoning=self.reasoning[-40:]; self.live_response=""; self.live_reasoning=""; self.save(); self.broadcast()
+        self.reasoning=self.reasoning[-40:]; self.live_response=""; self.live_reasoning=""; self.live_response_by_agent=getattr(self,"live_response_by_agent",{}); self.live_reasoning_by_agent=getattr(self,"live_reasoning_by_agent",{}); self.live_response_by_agent={}; self.live_reasoning_by_agent={}; self.save(); self.broadcast()
     async def run(self):
         while True:
             if self.running:
@@ -413,7 +415,7 @@ class ModelClient:
         else: message=data.get('message','You are released at this time.')
         world.events.append({"day":world.world_day,"hour":world.hour,"text":f"Officer Rivera spoke with {agent.name}: {message}","kind":"police"}); return {"officer":"Officer Rivera","decision":decision,"message":message,"jailed_until_day":agent.jailed_until_day}
     def _chat_once(self,messages):
-        r=requests.post(self.base+'/chat/completions',json={"model":self.model,"messages":messages,"temperature":.35},timeout=180); r.raise_for_status(); return r.json()['choices'][0]['message'].get('content','')
+        r=requests.post(self.base+'/chat/completions',json={"model":self.model,"messages":messages,"temperature":.35,"max_tokens":int(os.environ.get('EMERGENCE_POLICE_MAX_TOKENS','512'))},timeout=180); r.raise_for_status(); return r.json()['choices'][0]['message'].get('content','')
     def _validate_tool_arguments(self,tool,args,schemas):
         schema=schemas.get(tool)
         if not schema: return
@@ -441,33 +443,38 @@ class ModelClient:
             if attempt>1: messages.append({"role":"user","content":f"Your previous output was invalid: {last_text[-1800:]!r}. Correct it now. Return only a brief <think>...</think> followed by valid JSON. The attempted tool's exact required argument schema is: {json.dumps(last_schema)}. Use that schema exactly. Do not explain the correction."})
             world.log_tool(agent.name,"request",error=f"attempt {attempt}")
             limit="infinite" if world.format_retries<0 else str(world.format_retries+1)
-            print(f"[LLM] START agent={agent.name} attempt={attempt}/{limit} model={self.model} token_limit=server_default",flush=True)
-            try: r=requests.post(self.base+'/chat/completions',json={"model":self.model,"messages":messages,"temperature":.7,"stream":True},stream=True,timeout=180); r.raise_for_status()
+            token_limit=int(os.environ.get('EMERGENCE_AGENT_MAX_TOKENS','4096'))
+            print(f"[LLM] START agent={agent.name} attempt={attempt}/{limit} model={self.model} token_limit={token_limit}",flush=True)
+            try: r=requests.post(self.base+'/chat/completions',json={"model":self.model,"messages":messages,"temperature":.7,"max_tokens":token_limit,"stream":True},stream=True,timeout=180); r.raise_for_status()
             except requests.RequestException as exc:
                 response=getattr(exc,"response",None); body=(response.text if response is not None else "")
                 detail=f"{type(exc).__name__}: {exc}"
                 if response is not None: detail+=f" | server_body={body[:4000]}"
                 world.log_tool(agent.name,"request_error",error=detail); print(f"[LLM] HTTP ERROR agent={agent.name} attempt={attempt} {detail}",flush=True)
                 time.sleep(min(30,2**min(attempt,4))); messages.append({"role":"user","content":f"The previous request failed with {type(exc).__name__}. Retry the same required tool call format."}); continue
-            chunks=[]; reasoning=[]
+            chunks=[]; reasoning=[]; finish_reason=None
             for line in r.iter_lines(decode_unicode=True):
                 if not line or not line.startswith("data:"): continue
                 raw=line[5:].strip()
                 if raw=="[DONE]": break
                 try: chunk=json.loads(raw)
                 except json.JSONDecodeError: continue
-                delta=(chunk.get("choices") or [{}])[0].get("delta") or {}; content=delta.get("content") or ""; why=delta.get("reasoning_content") or ""
+                choice=(chunk.get("choices") or [{}])[0]; delta=choice.get("delta") or {}; finish_reason=choice.get("finish_reason") or finish_reason; content=delta.get("content") or ""; why=delta.get("reasoning_content") or ""
                 if content: chunks.append(content); world.stream_model_text(agent.name,"response",content)
                 if why: reasoning.append(why); world.stream_model_text(agent.name,"reasoning",why)
-            text="".join(chunks) or "".join(reasoning); last_text=text
+            content_text="".join(chunks); reasoning_text="".join(reasoning)
+            text=content_text or reasoning_text
+            last_text=(f"<think>{reasoning_text}</think>\n{content_text}" if reasoning_text else text)
             print(f"[LLM] END agent={agent.name} response={text[:500]!r}",flush=True)
             start=text.find('{'); end=text.rfind('}')
             try:
+                if finish_reason == "length":
+                    raise ValueError(f"the model ran out of output tokens before completing the tool call; accumulated reasoning/context: {last_text[-3000:]}")
                 if start<0 or end<=start: raise ValueError("missing JSON tool call")
                 data=json.loads(text[start:end+1]); tool=data.get("tool"); args=data.get("arguments"); last_schema=schemas.get(tool,{"type":"object","properties":{},"required":[]})
                 if tool not in available: raise ValueError(f"unavailable tool: {tool}; available tool schemas: {json.dumps(schemas)}")
                 self._validate_tool_arguments(tool,args,schemas)
-                thought="\n".join(re.findall(r"<think>(.*?)</think>",text,re.IGNORECASE|re.DOTALL)).strip()
+                thought=(reasoning_text.strip() or "\n".join(re.findall(r"<think>(.*?)</think>",text,re.IGNORECASE|re.DOTALL)).strip())
                 world.log_tool(agent.name,"parsed",tool,args)
                 return (tool,args,thought or "The citizen selected this action based on current context.")
             except (ValueError,TypeError,json.JSONDecodeError) as exc:

@@ -28,7 +28,16 @@ class StoryVideoBuilder:
         while True:
             attempt+=1
             try:
-                response = requests.post(self.base + "/chat/completions", json={"model": self.model, "messages": messages, "temperature": temperature}, timeout=300)
+                response = requests.post(
+                    self.base + "/chat/completions",
+                    json={
+                        "model": self.model,
+                        "messages": messages,
+                        "temperature": temperature,
+                        "max_tokens": int(os.environ.get("VIDEO_MAX_TOKENS", "4096")),
+                    },
+                    timeout=300,
+                )
                 response.raise_for_status()
                 return response.json()["choices"][0]["message"].get("content", "")
             except (requests.RequestException, KeyError, IndexError, TypeError, ValueError) as exc:

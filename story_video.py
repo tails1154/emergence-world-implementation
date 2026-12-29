@@ -36,7 +36,7 @@ class StoryVideoBuilder:
                         "temperature": temperature,
                         "max_tokens": int(os.environ.get("VIDEO_MAX_TOKENS", "4096")),
                     },
-                    timeout=300,
+                    timeout=None,
                 )
                 response.raise_for_status()
                 return response.json()["choices"][0]["message"].get("content", "")

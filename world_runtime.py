@@ -415,7 +415,7 @@ class ModelClient:
         else: message=data.get('message','You are released at this time.')
         world.events.append({"day":world.world_day,"hour":world.hour,"text":f"Officer Rivera spoke with {agent.name}: {message}","kind":"police"}); return {"officer":"Officer Rivera","decision":decision,"message":message,"jailed_until_day":agent.jailed_until_day}
     def _chat_once(self,messages):
-        r=requests.post(self.base+'/chat/completions',json={"model":self.model,"messages":messages,"temperature":.35,"max_tokens":int(os.environ.get('EMERGENCE_POLICE_MAX_TOKENS','512'))},timeout=180); r.raise_for_status(); return r.json()['choices'][0]['message'].get('content','')
+        r=requests.post(self.base+'/chat/completions',json={"model":self.model,"messages":messages,"temperature":.35,"max_tokens":int(os.environ.get('EMERGENCE_POLICE_MAX_TOKENS','512'))},timeout=None); r.raise_for_status(); return r.json()['choices'][0]['message'].get('content','')
     def _validate_tool_arguments(self,tool,args,schemas):
         schema=schemas.get(tool)
         if not schema: return
@@ -445,7 +445,7 @@ class ModelClient:
             limit="infinite" if world.format_retries<0 else str(world.format_retries+1)
             token_limit=int(os.environ.get('EMERGENCE_AGENT_MAX_TOKENS','4096'))
             print(f"[LLM] START agent={agent.name} attempt={attempt}/{limit} model={self.model} token_limit={token_limit}",flush=True)
-            try: r=requests.post(self.base+'/chat/completions',json={"model":self.model,"messages":messages,"temperature":.7,"max_tokens":token_limit,"stream":True},stream=True,timeout=180); r.raise_for_status()
+            try: r=requests.post(self.base+'/chat/completions',json={"model":self.model,"messages":messages,"temperature":.7,"max_tokens":token_limit,"stream":True},stream=True,timeout=None); r.raise_for_status()
             except requests.RequestException as exc:
                 response=getattr(exc,"response",None); body=(response.text if response is not None else "")
                 detail=f"{type(exc).__name__}: {exc}"
@@ -460,12 +460,12 @@ class ModelClient:
                 try: chunk=json.loads(raw)
                 except json.JSONDecodeError: continue
                 choice=(chunk.get("choices") or [{}])[0]; delta=choice.get("delta") or {}; finish_reason=choice.get("finish_reason") or finish_reason; content=delta.get("content") or ""; why=delta.get("reasoning_content") or ""
-                if content: chunks.append(content); world.stream_model_text(agent.name,"response",content)
-                if why: reasoning.append(why); world.stream_model_text(agent.name,"reasoning",why)
+                if content: chunks.append(content); world.stream_model_text(agent.name,"response",content); print(content,end="",flush=True)
+                if why: reasoning.append(why); world.stream_model_text(agent.name,"reasoning",why); print(why,end="",flush=True)
             content_text="".join(chunks); reasoning_text="".join(reasoning)
             text=content_text or reasoning_text
             last_text=(f"<think>{reasoning_text}</think>\n{content_text}" if reasoning_text else text)
-            print(f"[LLM] END agent={agent.name} response={text[:500]!r}",flush=True)
+            print(f"\n[LLM] END agent={agent.name} response={text[:500]!r}",flush=True)
             start=text.find('{'); end=text.rfind('}')
             try:
                 if finish_reason == "length":

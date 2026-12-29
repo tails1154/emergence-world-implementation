@@ -57,7 +57,15 @@ class World:
         with self.stream_lock: self.tool_log.append(entry); self.tool_log=self.tool_log[-1000:]
         self.broadcast()
     def nearby(self,a):
-        return [{"name":x.name,"location":x.location,"distance":round(((x.x-a.x)**2+(x.z-a.z)**2)**.5,1)} for x in self.agents.values() if x.name!=a.name and ((x.x-a.x)**2+(x.z-a.z)**2)**.5<=25]
+        nearby=[]
+        for x in self.agents.values():
+            if x.name==a.name or not x.alive: continue
+            distance=((x.x-a.x)**2+(x.z-a.z)**2)**.5
+            # Named locations represent shared interiors/areas. Agents can be
+            # visually offset within one area, but they are still co-located.
+            if x.location==a.location or distance<=25:
+                nearby.append({"name":x.name,"location":x.location,"distance":0.0 if x.location==a.location else round(distance,1)})
+        return nearby
     def snapshot(self):
         return {"day":self.world_day,"hour":self.hour,"phase":"day" if 6<=self.hour<20 else "night","weather":self.weather,"goal_days":self.goal_days,"model_mode":"local-llm","model":self.model,"agents":{k:asdict(v) for k,v in self.agents.items()},"landmarks":self.landmarks,"building_projects":self.building_projects[-100:],"custom_tools":self.custom_tools[-100:],"crimes":self.crimes[-200:],"help_calls":self.help_calls[-100:],"police":self.police,"wise_replies":self.wise_replies[-100:],"proposals":self.proposals[-20:],"pitches":self.pitches[-20:],"billboard":self.billboard[-30:],"blogs":self.blogs[-20:],"events":self.events[-40:],"tool_log":self.tool_log[-200:],"reasoning":self.reasoning[-30:],"reasoning_all":self.reasoning_archive[-5000:],"live_response":self.live_response,"live_reasoning":self.live_reasoning,"responses_all":self.responses[-500:],"running":self.running}
     def visible_tools(self,agent,turn_tools_done=0):
